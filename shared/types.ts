@@ -56,7 +56,6 @@ export interface ExpirySeries { key: string; label: string; gran: number }
 
 export interface MarketsResponse {
   serverTime: number;
-  fee: number;
   cutoffMs: number;
   assets: AssetInfo[];
   series: ExpirySeries[];

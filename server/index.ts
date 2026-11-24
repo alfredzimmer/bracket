@@ -2,7 +2,6 @@ import { createReadStream, existsSync, statSync } from 'node:fs';
 import { type IncomingMessage, type ServerResponse, createServer } from 'node:http';
 import { extname, join, normalize, resolve } from 'node:path';
 import { ASSETS, CUTOFF_MS, SERIES } from '../shared/markets.ts';
-import { FEE } from '../shared/pricing.ts';
 import { optSeriesKey, rangeFair, rangeShape, rangeValue } from '../shared/options.ts';
 import type { CurvesEvent, MarketsResponse, PricesEvent } from '../shared/types.ts';
 import { config } from './config.ts';
@@ -142,7 +141,6 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
     const now = Date.now();
     const body: MarketsResponse = {
       serverTime: now,
-      fee: FEE,
       cutoffMs: CUTOFF_MS,
       series: SERIES,
       pool: poolInfo(),

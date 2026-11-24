@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { ASSET_BY_SYM, SERIES, nextExpiry } from '../shared/markets.ts';
 import { optMarkValue, parseOptSeries, rangeFair, rangeMarkValue, rangeQuote, rangeShape, rangeValue, sideFraction } from '../shared/options.ts';
-import { FEE, isWin, markValue, quote, sigma, winProb } from '../shared/pricing.ts';
+import { isWin, markValue, quote, sigma, winProb } from '../shared/pricing.ts';
 import type { Account, LeaderRow, PoolInfo, Side } from '../shared/types.ts';
 import { config } from './config.ts';
 import { type BetRow, type UserRow, cents, q, toBet, tx, usd } from './db.ts';
@@ -304,7 +304,7 @@ export function leaderboard(youId: string | null): LeaderRow[] {
   const openValue = new Map<string, { v: number; n: number }>();
   for (const b of open) {
     const cur = openValue.get(b.user_id) ?? { v: 0, n: 0 };
-    cur.v += b.payout * liveWinProb(b, now) * (1 - FEE);
+    cur.v += b.payout * liveWinProb(b, now);
     cur.n += 1;
     openValue.set(b.user_id, cur);
   }

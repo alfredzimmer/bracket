@@ -27,7 +27,7 @@ interface Props {
 }
 
 export type TicketQuote =
-  | { ok: true; prob: number; mult: number; skew?: number; fee?: number; hedge?: number[] | null; hedgeCost?: number | null }
+  | { ok: true; prob: number; mult: number; skew?: number; hedge?: number[] | null; hedgeCost?: number | null }
   | { ok: false; prob: number; reason: string };
 
 /** Accept a fill if the multiplier hasn't dropped more than this since the quote on screen. */
@@ -153,12 +153,11 @@ export function Ticket(p: Props) {
           <div className="row"><span className="k">Max loss</span><span className="num down">−{usd(stake)}</span></div>
           <div className="row"><span className="k">Settles</span><span className="num">{fmtWhen(expiresAt)} · in {dur(expiresAt - now)}</span></div>
         </div>
-        {opt && qt.ok && qt.fee !== undefined && (
+        {opt && qt.ok && qt.skew !== undefined && (
           <details className="how">
             <summary>How this is priced</summary>
             <div className="summary">
               <div className="row"><span className="k">Fair value</span><span className="num">{pct(qt.prob)} → {(1 / qt.prob).toFixed(2)}×</span></div>
-              <div className="row"><span className="k">House fee</span><span className="num">{(qt.fee * 100).toFixed(0)}% · {usd((stake / qt.prob) * qt.fee)} USDC</span></div>
               {qt.skew !== undefined && (
                 <div className="row">
                   <span className="k" title="Bets that add to the house's risk on this expiry pay a little less; bets that offset it pay a little more">Inventory skew</span>
@@ -185,13 +184,13 @@ export function Ticket(p: Props) {
           <p className="explain">
             You get stake × multiplier if {asset.sym}'s settlement price is {word} your range, and lose your stake otherwise.
             The settlement price is {opt.venue}'s average over the last 30 minutes to {fmtWhen(expiresAt)}; betting and
-            closing early stop when that window starts. You can close early at the current fair value, less the fee.
+            closing early stop when that window starts. No fees: you can close early at the current fair value.
             Fills only if the multiplier stays within {SLIPPAGE * 100}% of this quote.
           </p>
         ) : (
           <p className="explain">
             If the first {asset.sym} price at settlement lands {word} your range, you receive stake × multiplier.
-            Narrower ranges pay more. You can close early at the current mark, less the pool fee.
+            Narrower ranges pay more. No fees: you can close early at the current mark.
             Fills only if the multiplier stays within {SLIPPAGE * 100}% of this quote.
           </p>
         )}

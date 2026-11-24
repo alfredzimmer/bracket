@@ -110,7 +110,7 @@ export function Desk() {
           <section className="dk-sec">
             <div className="panel-h"><b>House book · shadow hedger</b><span className="num">limit {compactUsd(d.riskLimit)} worst-case loss per expiry</span></div>
             <p className="dk-note">
-              Users bet on a range at fair value (implied by {VENUE.derive}'s options) less a 6% fee. Each bet maps to a condor on
+              Users bet on a range at fair value (implied by {VENUE.derive}'s options), with no fee. Each bet maps to a condor on
               listed strikes that covers it (inside) or that it covers (outside), so an expiry's book is net calls per strike.
               Opposite bets cancel. When an expiry's worst-case loss passes the limit, the hedger moves toward that target by
               whichever fraction cuts the worst case by more than the spread and fees it pays, and otherwise carries the risk.

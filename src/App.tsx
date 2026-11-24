@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { SERIES, nextExpiry } from '../shared/markets.ts';
-import { OPT_FEE, densityFn, inRangeOfStrikes, probBelowFn, rangeFair, rangeQuote } from '../shared/options.ts';
-import { FEE, ladderStep, quote, sigma } from '../shared/pricing.ts';
+import { densityFn, inRangeOfStrikes, probBelowFn, rangeFair, rangeQuote } from '../shared/options.ts';
+import { ladderStep, quote, sigma } from '../shared/pricing.ts';
 import type { Account, OptSeriesInfo, Side } from '../shared/types.ts';
 import { api } from './api.ts';
 import { Chart } from './components/Chart.tsx';
@@ -262,7 +262,7 @@ function Terminal({ b, account }: { b: BracketState; account: Account }) {
         {range && (
           <Ladder
             rows={rows} note={`${fmtPx(step, rdec)} per row`} spot={center} rdec={rdec}
-            lo={lo} hi={hi} fee={curve ? OPT_FEE : FEE}
+            lo={lo} hi={hi}
             chanceTitle={curve ? `Chance of settling in the row, implied by ${venue}'s options` : 'Model chance of settling in the row'}
             onPick={(l, h, extend) => setSnapped(extend ? Math.min(lo, l) : l, extend ? Math.max(hi, h) : h)}
           />

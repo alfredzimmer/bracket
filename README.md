@@ -45,10 +45,9 @@ Other commands: `pnpm typecheck`, and `pnpm report [hours]` (hedge-cost statisti
    out to 30 days.
 2. **Draw a range.** Drag on the chart, click ladder rows, or type any two prices.
 3. **Get a quote.** The ticket shows the chance of landing in the range, the multiplier, and the payout. "How this is
-   priced" shows the fee, the skew, and which options cover the bet.
+   priced" shows the fair value, the skew, and which options cover the bet.
 4. **Settle.** The bet pays if Derive's settlement price (a 30-minute average up to expiry) is inside the range.
-   Betting and closing early stop when that 30-minute window starts. Until then you can close early at fair value,
-   less the fee.
+   Betting and closing early stop when that 30-minute window starts. Until then you can close early at fair value.
 
 Gold, NVDA, crude oil and EUR/USD, plus hourly to monthly BTC/ETH/SOL expiries, are still available under
 **Practice markets**. They're priced by a simple model and settle on Coinbase (see [Practice markets](#practice-markets)).
@@ -62,7 +61,7 @@ Gold, NVDA, crude oil and EUR/USD, plus hourly to monthly BTC/ETH/SOL expiries, 
 - **Fair value** is the chance the market gives the range. It's read from Derive's option prices for that date:
   the price of a tight call spread tells you the chance of finishing above a strike, and a smooth curve through those
   points gives the chance of landing between any two prices.
-- **Multiplier** = (1 − 6% fee) ÷ fair value × inventory skew.
+- **Multiplier** = 1 ÷ fair value × inventory skew. There's no platform fee: payout is stake × multiplier.
 - **Inventory skew** leans against crowded positions. A bet that adds to the house's worst-case loss on that expiry
   pays up to 10% less, and more so the more of the risk limit is already used. A bet that offsets the book pays up to
   1.5% more.
@@ -108,7 +107,7 @@ what's left.
 ### Practice markets
 
 These are the original prototype markets, kept for fun.
-- **Pricing:** a flat-vol lognormal model (`shared/pricing.ts`) with a 3% fee.
+- **Pricing:** a flat-vol lognormal model (`shared/pricing.ts`) with no fee (multiplier = 1 ÷ win chance).
 - **Settlement:** the first price at or after expiry from the asset's feed.
 - **Data:** BTC/ETH/SOL are live spot from Coinbase. Gold, NVDA, WTI and EUR/USD are the top-of-book mid of
   trade.xyz's 24/7 perps on Hyperliquid (`xyz:GOLD`, `xyz:NVDA`, `xyz:CL`, `xyz:EUR`). A perp tracks the underlying

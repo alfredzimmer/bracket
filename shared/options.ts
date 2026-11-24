@@ -4,7 +4,7 @@
  * (lo − wl … lo and hi … hi + wh). That payoff is an exact sum of listed calls, so the
  * house book is just "net calls held per strike" and every number below is exact.
  */
-import { FEE, MAX_PROB, MIN_PROB } from './pricing.ts';
+import { MAX_PROB, MIN_PROB } from './pricing.ts';
 import type { OptBook, OptCurve, Side } from './types.ts';
 
 /** Call quantity per strike, per $1 of payout. */
@@ -89,8 +89,8 @@ export function worstLoss(b: Pick<OptBook, 'liab' | 'hedge' | 'cash'>, extraLiab
 export const SKEW_PER_LIMIT = 0.03;
 /** Most a risky bet's multiplier is cut. */
 export const SKEW_MAX = 0.1;
-/** Most a risk-reducing bet's multiplier is improved (half the practice fee). */
-export const SKEW_BONUS_MAX = FEE / 2;
+/** Most a risk-reducing bet's multiplier is improved. */
+export const SKEW_BONUS_MAX = 0.015;
 
 /**
  * Multiplier factor for a bet that moves the house's worst-case loss from `before` to `after`. The charge is the added
@@ -145,7 +145,7 @@ export interface OptQuoteInput { curve: OptCurve; book?: OptBook; side: Side; lo
 export type OptQuote =
   | {
     ok: true;
-    /** Price per $1 of payout the user is charged before the house fee: the hedge price. */
+    /** Price per $1 of payout the user is charged: the hedge price (no fee on top). */
     prob: number;
     mult: number;
     /** Mid-market value per $1 of payout. */
@@ -158,8 +158,8 @@ export type OptQuote =
   | { ok: false; prob: number; reason: string };
 
 /**
- * Quotes a range at what it costs to hedge, then charges the house fee on top:
- * multiplier = (1 − FEE) / hedgePrice × inventory skew.
+ * Quotes a range at what it costs to hedge, with no fee on top:
+ * multiplier = 1 / hedgePrice × inventory skew.
  */
 export function optQuote({ curve, book, side, lo, hi, stake }: OptQuoteInput): OptQuote {
   const shape = rangeShape(curve.strikes, lo, hi);
@@ -176,10 +176,10 @@ export function optQuote({ curve, book, side, lo, hi, stake }: OptQuoteInput): O
   }
   if (price > MAX_PROB) {
     return { ok: false, prob: price, reason: side === 'in'
-      ? 'Hedging this range costs over 95% of its payout, so it would pay under 1.02×. Narrow it.'
+      ? 'Hedging this range costs over 95% of its payout, so it would pay under 1.05×. Narrow it.'
       : 'Settling outside this range is almost certain once hedging costs are counted. Widen the range or move it closer to the forward.' };
   }
-  const base = (1 - FEE) / price;
+  const base = 1 / price;
   let skew = 1;
   if (book && book.grid.length) {
     const payout = Math.max(stake, 0) * base;
@@ -189,11 +189,11 @@ export function optQuote({ curve, book, side, lo, hi, stake }: OptQuoteInput): O
   return { ok: true, prob: price, mult: base * skew, mid, hedgeCost: price - mid, skew, shape };
 }
 
-/** Early-close value: what unwinding the bet's hedge returns, less the house fee. Null when it can't be unwound. */
+/** Early-close value: what unwinding the bet's hedge returns. Null when it can't be unwound. */
 export function optMarkValue(c: OptCurve, side: Side, lo: number, hi: number, payout: number): number | null {
   const shape = rangeShape(c.strikes, lo, hi);
   const v = shape && unwindValue(c, shape, side);
-  return v == null ? null : payout * v * (1 - FEE);
+  return v == null ? null : payout * v;
 }
 
 /* ---------- market-implied distribution ---------- */
@@ -288,12 +288,9 @@ export const probBelowFn = (c: OptCurve): ((p: number) => number) => impliedCdf(
  *             as the bet at every price, so the house is never short);
  *   outside → covered by $1 cash minus the condor on the strikes just inside the range (or by cash alone
  *             when the range is too narrow to fit one).
- * Users are quoted off the market's fair value plus a flat fee, because the house nets bets against each other
+ * Users are quoted at the market's fair value with no fee, because the house nets bets against each other
  * and only hedges what's left over (see server/options/hedger.ts).
  * ====================================================================================================== */
-
-/** House fee on range-product bets: covers the hedging the house does on net exposure. */
-export const OPT_FEE = 0.06;
 
 /** Four strikes of a condor: 0 below k1, rising to 1 at k2, flat to k3, falling to 0 at k4. k2 may equal k3. */
 export type Condor = [number, number, number, number];
@@ -358,10 +355,10 @@ export function standaloneHedgeCost(c: OptCurve, side: Side, lo: number, hi: num
 
 export interface RangeQuoteInput { curve: OptCurve; book?: OptBook; side: Side; lo: number; hi: number; stake: number }
 export type RangeQuote =
-  | { ok: true; prob: number; mult: number; skew: number; fee: number; hedge: Condor | null; hedgeCost: number | null }
+  | { ok: true; prob: number; mult: number; skew: number; hedge: Condor | null; hedgeCost: number | null }
   | { ok: false; prob: number; reason: string };
 
-/** Multiplier = (1 − OPT_FEE) ÷ fair value × inventory skew. */
+/** Multiplier = 1 ÷ fair value × inventory skew (no fee). */
 export function rangeQuote({ curve, book, side, lo, hi, stake }: RangeQuoteInput): RangeQuote {
   if (!inRangeOfStrikes(curve, lo, hi)) {
     return { ok: false, prob: 0, reason: hi <= lo
@@ -376,10 +373,10 @@ export function rangeQuote({ curve, book, side, lo, hi, stake }: RangeQuoteInput
   }
   if (prob > MAX_PROB) {
     return { ok: false, prob, reason: side === 'in'
-      ? 'This range is almost certain, so it would pay under 1.02×. Narrow it.'
+      ? 'This range is almost certain, so it would pay under 1.05×. Narrow it.'
       : 'Settling outside this range is almost certain. Widen the range or move it closer to the price.' };
   }
-  const base = (1 - OPT_FEE) / prob;
+  const base = 1 / prob;
   let skew = 1;
   if (book && book.grid.length) {
     const payout = Math.max(stake, 0) * base;
@@ -390,14 +387,14 @@ export function rangeQuote({ curve, book, side, lo, hi, stake }: RangeQuoteInput
     skew = skewFactor(worstLoss(b2), worstLoss(b2, extra, stake), book.limit);
   }
   return {
-    ok: true, prob, mult: base * skew, skew, fee: OPT_FEE,
+    ok: true, prob, mult: base * skew, skew,
     hedge: rangeHedge(curve.strikes, side, lo, hi), hedgeCost: standaloneHedgeCost(curve, side, lo, hi),
   };
 }
 
-/** Early-close value: fair value of the remaining payout, less the fee. */
+/** Early-close value: fair value of the remaining payout. */
 export const rangeMarkValue = (c: OptCurve, side: Side, lo: number, hi: number, payout: number) =>
-  payout * rangeFair(c, side, lo, hi) * (1 - OPT_FEE);
+  payout * rangeFair(c, side, lo, hi);
 
 /** Points just inside and outside a hard range edge, where a liability can jump. */
 export function edgePoints(lo: number, hi: number): number[] {

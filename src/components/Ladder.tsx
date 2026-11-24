@@ -15,8 +15,6 @@ interface Props {
   hi: number;
   /** Explains the chance column. */
   chanceTitle: string;
-  /** Fee taken from payouts, for the multiplier column. */
-  fee: number;
   onPick: (lo: number, hi: number, extend: boolean) => void;
 }
 
@@ -39,7 +37,7 @@ export function modelRows(spot: number, vol: number, msLeft: number, step: numbe
   return rangeRows(spot, step, rdec, (l, h) => probInside(spot, l, h, s));
 }
 
-export function Ladder({ rows, note, spot, rdec, lo, hi, chanceTitle, fee, onPick }: Props) {
+export function Ladder({ rows, note, spot, rdec, lo, hi, chanceTitle, onPick }: Props) {
   const pmax = Math.max(...rows.map(r => r.p ?? 0), 1e-9);
   const eps = Math.max(1e-9, Math.abs(hi - lo) * 1e-6);
 
@@ -61,7 +59,7 @@ export function Ladder({ rows, note, spot, rdec, lo, hi, chanceTitle, fee, onPic
               <i className="bar" style={{ width: `${(((r.p ?? 0) / pmax) * 100).toFixed(1)}%` }} />
               <span>{fmtPx(r.l, rdec)}–{fmtPx(r.h, rdec)}</span>
               <span>{r.p == null ? '—' : pct(r.p)}</span>
-              <span className="mult">{r.p != null && r.p >= 0.01 && r.p <= 0.95 ? `${((1 - fee) / r.p).toFixed(2)}×` : '—'}</span>
+              <span className="mult">{r.p != null && r.p >= 0.01 && r.p <= 0.95 ? `${(1 / r.p).toFixed(2)}×` : '—'}</span>
             </button>
           );
         })}

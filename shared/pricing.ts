@@ -1,10 +1,8 @@
 import type { Side } from './types.ts';
 
-/** Pool fee taken out of every fair payout. */
-export const FEE = 0.03;
 /** Below this win chance a range is too unlikely to price. */
 export const MIN_PROB = 0.01;
-/** Above this win chance the payout would be under ~1.02x. */
+/** Above this win chance the payout would be under ~1.05x. */
 export const MAX_PROB = 0.95;
 
 const YEAR_MS = 365 * 24 * 3_600_000;
@@ -45,10 +43,11 @@ export function density(spot: number, k: number, s: number): number {
   return Math.exp(-0.5 * z * z) / (k * s * Math.sqrt(2 * Math.PI));
 }
 
-export const multiplier = (p: number) => (1 - FEE) / p;
+/** No platform fee: the multiplier is the fair odds, so payout = stake × multiplier = stake ÷ win chance. */
+export const multiplier = (p: number) => 1 / p;
 
-/** What the pool pays to close a bet early: fair value minus the fee. */
-export const markValue = (payout: number, p: number) => payout * p * (1 - FEE);
+/** What the pool pays to close a bet early: the bet's fair value. */
+export const markValue = (payout: number, p: number) => payout * p;
 
 export function isWin(side: Side, lo: number, hi: number, price: number): boolean {
   const inside = price >= lo && price <= hi;
@@ -68,7 +67,7 @@ export function quote({ side, spot, vol, msLeft, lo, hi }: QuoteInput): Quote {
   }
   if (prob > MAX_PROB) {
     return { ok: false, prob, reason: side === 'in'
-      ? 'This range is almost certain to win, so it would pay under 1.02×. Narrow it.'
+      ? 'This range is almost certain to win, so it would pay under 1.05×. Narrow it.'
       : 'Settling outside this range is almost certain. Widen the range or move it closer to the mark.' };
   }
   return { ok: true, prob, mult: multiplier(prob) };
