@@ -8,7 +8,7 @@ export interface AssetConfig {
   /** Annualized volatility used to price ranges (and to drive simulated feeds). */
   vol: number;
   source: PriceSource;
-  /** Coinbase product id for live assets. */
+  /** Coinbase product id (source 'coinbase') or Hyperliquid coin, e.g. 'xyz:NVDA' (source 'hyperliquid'). */
   product?: string;
   /** Starting price for simulated assets (or fallback if the live feed fails). */
   seed: number;
@@ -20,10 +20,12 @@ export const ASSETS: AssetConfig[] = [
   { sym: 'BTC', name: 'Bitcoin', dec: 0, vol: 0.5, source: 'coinbase', product: 'BTC-USD', opt: 'derive', seed: 76000 },
   { sym: 'ETH', name: 'Ethereum', dec: 1, vol: 0.65, source: 'coinbase', product: 'ETH-USD', opt: 'derive', seed: 3400 },
   { sym: 'SOL', name: 'Solana', dec: 2, vol: 0.85, source: 'coinbase', product: 'SOL-USD', opt: 'derive', seed: 170 },
-  { sym: 'XAU', name: 'Gold', dec: 1, vol: 0.16, source: 'sim', seed: 2680 },
-  { sym: 'NVDA', name: 'NVIDIA', dec: 2, vol: 0.5, source: 'sim', seed: 141 },
-  { sym: 'WTI', name: 'Crude oil', dec: 2, vol: 0.35, source: 'sim', seed: 71.8 },
-  { sym: 'EURUSD', name: 'Euro / Dollar', dec: 4, vol: 0.07, source: 'sim', seed: 1.083 },
+  // Traditional assets come from trade.xyz's 24/7 perps on Hyperliquid (HIP-3 dex 'xyz'). They track the underlying
+  // when its home market is open and trade on their own order book when it's closed (nights, weekends).
+  { sym: 'XAU', name: 'Gold', dec: 1, vol: 0.16, source: 'hyperliquid', product: 'xyz:GOLD', seed: 3560 },
+  { sym: 'NVDA', name: 'NVIDIA', dec: 2, vol: 0.5, source: 'hyperliquid', product: 'xyz:NVDA', seed: 153 },
+  { sym: 'WTI', name: 'Crude oil', dec: 2, vol: 0.35, source: 'hyperliquid', product: 'xyz:CL', seed: 81.5 },
+  { sym: 'EURUSD', name: 'Euro / Dollar', dec: 4, vol: 0.07, source: 'hyperliquid', product: 'xyz:EUR', seed: 1.097 },
 ];
 
 export const ASSET_BY_SYM: Record<string, AssetConfig> = Object.fromEntries(ASSETS.map(a => [a.sym, a]));

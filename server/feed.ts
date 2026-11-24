@@ -9,6 +9,8 @@ const KEEP = 420;
 const YEAR_MS = 365 * 24 * 3_600_000;
 const COINBASE_REST = 'https://api.exchange.coinbase.com';
 const COINBASE_WS = 'wss://ws-feed.exchange.coinbase.com';
+const HL_INFO = 'https://api.hyperliquid.xyz/info';
+const HL_WS = 'wss://api.hyperliquid.xyz/ws';
 
 function gauss(): number {
   let u = 0;
@@ -154,21 +156,117 @@ function connectCoinbase(live: Market[]) {
   open();
 }
 
-export async function startFeeds() {
-  const live: Market[] = [];
-  for (const m of markets.values()) {
-    if (m.cfg.source === 'coinbase' && !config.simOnly) {
-      try {
-        await backfill(m);
-        live.push(m);
-        continue;
-      } catch (e) {
-        console.warn(`[feed] ${m.cfg.sym}: Coinbase backfill failed, simulating instead. ${(e as Error).message}`);
+/* ---------- Hyperliquid (trade.xyz perps for gold, NVDA, oil, EUR) ---------- */
+
+interface HlCandle { t: number; o: string; h: string; l: string; c: string }
+
+async function hlCandles(coin: string, interval: string, startTime: number, endTime: number): Promise<Candle[]> {
+  const res = await fetch(HL_INFO, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ type: 'candleSnapshot', req: { coin, interval, startTime, endTime } }),
+    signal: AbortSignal.timeout(8000),
+  });
+  if (!res.ok) throw new Error(`Hyperliquid candles ${coin} ${interval}: HTTP ${res.status}`);
+  const data = (await res.json()) as HlCandle[];
+  if (!Array.isArray(data)) throw new Error(`Hyperliquid candles ${coin} ${interval}: unexpected response`);
+  return data.map(r => ({ t: r.t / 1000, o: +r.o, h: +r.h, l: +r.l, c: +r.c }));
+}
+
+/** Roll candles up into `gran`-second buckets (Hyperliquid has no 6h interval). */
+function rollUp(rows: Candle[], gran: number): Candle[] {
+  const out: Candle[] = [];
+  for (const r of rows) {
+    const t = r.t - (r.t % gran);
+    const last = out.at(-1);
+    if (last && last.t === t) { last.h = Math.max(last.h, r.h); last.l = Math.min(last.l, r.l); last.c = r.c; }
+    else out.push({ ...r, t });
+  }
+  return out;
+}
+
+async function backfillHl(m: Market) {
+  const coin = m.cfg.product!;
+  const now = Date.now();
+  const iv: Record<number, string> = { 60: '1m', 300: '5m', 900: '15m', 3600: '1h' };
+  const sets = await Promise.all(Object.entries(iv).map(([g, i]) => hlCandles(coin, i, now - KEEP * +g * 1000, now)));
+  const long = await hlCandles(coin, '1h', now - KEEP * 21600 * 1000, now);
+  Object.keys(iv).forEach((g, i) => m.series.set(+g, sets[i].slice(-KEEP)));
+  m.series.set(21600, rollUp(long, 21600).slice(-KEEP));
+  m.price = sets[0].at(-1)?.c ?? 0;
+  if (!(m.price > 0)) throw new Error(`Hyperliquid ${coin}: no recent candles`);
+  m.lastTick = now;
+}
+
+export async function fetchHlPriceAt(m: Market, ts: number): Promise<number | undefined> {
+  const rows = await hlCandles(m.cfg.product!, '1m', ts, ts + 60_000);
+  return rows.find(r => r.t * 1000 === ts)?.o;
+}
+
+function connectHl(live: Market[]) {
+  let backoff = 1000;
+  const byCoin = new Map(live.map(m => [m.cfg.product!, m]));
+  const open = () => {
+    const ws = new WebSocket(HL_WS);
+    let ping: ReturnType<typeof setInterval> | undefined;
+    ws.onopen = () => {
+      backoff = 1000;
+      // allMids on a HIP-3 dex only pushes every ~15s; bbo streams on every top-of-book change.
+      for (const coin of byCoin.keys()) ws.send(JSON.stringify({ method: 'subscribe', subscription: { type: 'bbo', coin } }));
+      // Hyperliquid drops idle sockets after 60s. A pong also proves the socket is alive, so a quiet book
+      // (weekend gold) re-stamps its last price instead of going stale.
+      ping = setInterval(() => ws.send(JSON.stringify({ method: 'ping' })), 15_000);
+      console.log(`[feed] Hyperliquid connected (${[...byCoin.keys()].join(', ')})`);
+    };
+    ws.onmessage = ev => {
+      const msg = JSON.parse(String(ev.data));
+      if (msg.channel === 'pong') {
+        const now = Date.now();
+        for (const m of byCoin.values()) if (m.price > 0) m.tick(m.price, now);
+        return;
       }
+      if (msg.channel !== 'bbo') return;
+      const [bid, ask] = msg.data.bbo ?? [];
+      if (!bid || !ask) return;
+      byCoin.get(msg.data.coin)?.tick((Number(bid.px) + Number(ask.px)) / 2, msg.data.time ?? Date.now());
+    };
+    ws.onclose = () => {
+      clearInterval(ping);
+      console.warn(`[feed] Hyperliquid disconnected, retrying in ${backoff / 1000}s`);
+      setTimeout(open, backoff);
+      backoff = Math.min(backoff * 2, 30_000);
+    };
+    ws.onerror = () => ws.close();
+  };
+  open();
+}
+
+/** Look up a settlement price after downtime, for markets that have a history API. */
+export function fetchPriceAt(m: Market, ts: number): Promise<number | undefined> {
+  if (m.source === 'coinbase') return fetchCoinbasePriceAt(m, ts);
+  if (m.source === 'hyperliquid') return fetchHlPriceAt(m, ts);
+  return Promise.resolve(undefined);
+}
+
+export async function startFeeds() {
+  const coinbase: Market[] = [];
+  const hl: Market[] = [];
+  await Promise.all([...markets.values()].map(async m => {
+    if (m.cfg.source === 'sim' || config.simOnly) return;
+    try {
+      if (m.cfg.source === 'coinbase') { await backfill(m); coinbase.push(m); }
+      else { await backfillHl(m); hl.push(m); }
+    } catch (e) {
+      console.warn(`[feed] ${m.cfg.sym}: ${m.cfg.source} backfill failed, simulating instead. ${(e as Error).message}`);
     }
+  }));
+  const live = new Set([...coinbase, ...hl]);
+  for (const m of markets.values()) {
+    if (live.has(m)) continue;
     const saved = q.simState.get(m.cfg.sym) as { price: number } | undefined;
     startSim(m, saved?.price ?? m.cfg.seed);
   }
-  if (live.length) connectCoinbase(live);
+  if (coinbase.length) connectCoinbase(coinbase);
+  if (hl.length) connectHl(hl);
   setInterval(saveSimState, 10_000).unref();
 }

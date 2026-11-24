@@ -5,7 +5,7 @@ import { FEE, isWin, markValue, quote, sigma, winProb } from '../shared/pricing.
 import type { Account, LeaderRow, PoolInfo, Side } from '../shared/types.ts';
 import { config } from './config.ts';
 import { type BetRow, type UserRow, cents, q, toBet, tx, usd } from './db.ts';
-import { fetchCoinbasePriceAt, markets } from './feed.ts';
+import { fetchPriceAt, markets } from './feed.ts';
 import { bookFor } from './options/book.ts';
 import { chainFor, curveOf, seriesFor } from './options/chains.ts';
 import { settleShadow } from './options/hedger.ts';
@@ -207,9 +207,9 @@ function settlementPrice(sym: string, expiresAt: number, now: number): number | 
   }
   // No tick since expiry in memory. Live markets can look it up; otherwise wait, then refund.
   const key = `${sym}:${expiresAt}`;
-  if (m.source === 'coinbase' && now - expiresAt > 15_000 && !fetching.has(key)) {
+  if (m.source !== 'sim' && now - expiresAt > 15_000 && !fetching.has(key)) {
     fetching.add(key);
-    fetchCoinbasePriceAt(m, expiresAt)
+    fetchPriceAt(m, expiresAt)
       .then(price => { if (price !== undefined) q.insertSettlement.run(sym, expiresAt, price); })
       .catch(() => {})
       .finally(() => setTimeout(() => fetching.delete(key), 30_000));

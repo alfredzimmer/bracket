@@ -210,7 +210,7 @@ function Terminal({ b, account }: { b: BracketState; account: Account }) {
           </div>
           <div className="stat"><span className="k" title="One standard deviation move by settlement">1σ move</span><span className="v num">±{fmtPx(asset.price * sig, asset.dec)}</span></div>
           <div className="stat"><span className="k" title="House pool that pays winning bets. Utilization is open payouts over pool size.">Pool</span><span className="v num">{pool ? `${compactUsd(pool.balance)} · ${(util * 100).toFixed(1)}%` : '—'}</span></div>
-          <div className={`stat live${asset.live ? '' : ' off'}`} title={asset.source === 'coinbase' ? 'Spot from Coinbase' : 'Simulated market'}>{asset.live ? (asset.source === 'coinbase' ? 'Live' : 'Sim') : 'Offline'}</div>
+          <div className={`stat live${asset.live ? '' : ' off'}`} title={asset.source === 'coinbase' ? 'Spot from Coinbase' : asset.source === 'hyperliquid' ? 'Mid of the 24/7 trade.xyz perp on Hyperliquid' : 'Simulated market'}>{asset.live ? (asset.source === 'sim' ? 'Sim' : 'Live') : 'Offline'}</div>
         </div>
         <div className="exp">
           {optList.length > 0 && (

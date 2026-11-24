@@ -109,9 +109,11 @@ what's left.
 
 These are the original prototype markets, kept for fun.
 - **Pricing:** a flat-vol lognormal model (`shared/pricing.ts`) with a 3% fee.
-- **Settlement:** the first Coinbase trade at or after expiry.
-- **Data:** BTC/ETH/SOL prices are live from Coinbase. The other assets are simulated random walks, because free
-  real-time feeds for them need an API key.
+- **Settlement:** the first price at or after expiry from the asset's feed.
+- **Data:** BTC/ETH/SOL are live spot from Coinbase. Gold, NVDA, WTI and EUR/USD are the top-of-book mid of
+  trade.xyz's 24/7 perps on Hyperliquid (`xyz:GOLD`, `xyz:NVDA`, `xyz:CL`, `xyz:EUR`). A perp tracks the underlying
+  while its home market is open. Nights and weekends it trades on its own book, so expect it to drift from the last
+  Nasdaq or COMEX print. Any feed that fails to backfill falls back to a simulated random walk.
 
 ### House pool
 
@@ -169,7 +171,7 @@ server/
   index.ts           HTTP routes, SSE stream, startup
   engine.ts          place / close / settle bets
   db.ts              SQLite schema and queries
-  feed.ts            Coinbase feed and simulated markets
+  feed.ts            Coinbase and Hyperliquid feeds, simulated fallback
   options/
     venues.ts          Derive + Hypercall read-only adapters
     chains.ts          polling, option chain → pricing curve
