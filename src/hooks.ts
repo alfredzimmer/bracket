@@ -101,11 +101,28 @@ export function useCandles(sym: string, gran: number, price: number, now: number
 
   useEffect(() => {
     let alive = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let fails = 0;
     setCandles([]);
-    const load = () => api.candles(sym, gran).then(c => { if (alive) setCandles(c); }).catch(() => {});
+    // A free host that's waking up (or a server that just restarted) can fail the request or answer with no
+    // history yet. Retry soon instead of leaving the chart blank until the 5-minute refresh.
+    const load = async () => {
+      clearTimeout(timer);
+      let ok = false;
+      try {
+        const c = await api.candles(sym, gran);
+        if (!alive) return;
+        if (c.length) { setCandles(c); ok = true; }
+      } catch {}
+      if (!alive) return;
+      fails = ok ? 0 : fails + 1;
+      timer = setTimeout(load, ok ? 5 * 60_000 : Math.min(2000 * 2 ** (fails - 1), 30_000));
+    };
+    // A tab left in the background can come back to a server that slept and lost its in-memory history.
+    const onVisible = () => { if (document.visibilityState === 'visible') load(); };
     load();
-    const i = setInterval(load, 5 * 60_000);
-    return () => { alive = false; clearInterval(i); };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => { alive = false; clearTimeout(timer); document.removeEventListener('visibilitychange', onVisible); };
   }, [sym, gran]);
 
   useEffect(() => {
