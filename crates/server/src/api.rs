@@ -253,6 +253,12 @@ async fn markets(State(app): State<Shared>) -> ApiResult<Response> {
     Ok(ok(body))
 }
 
+/// Which build is running: the git commit Render deployed (RENDER_GIT_COMMIT), or "dev".
+async fn version() -> Response {
+    let commit = std::env::var("RENDER_GIT_COMMIT").unwrap_or_else(|_| "dev".into());
+    ok(json!({ "commit": commit }))
+}
+
 async fn opt(State(app): State<Shared>) -> ApiResult<Response> {
     Ok(ok(curves_snapshot(&app).await?))
 }
@@ -466,6 +472,7 @@ async fn dev_only() -> ApiResult<J> {
 pub fn router(app: Shared) -> Router {
     let api = Router::new()
         .route("/markets", get(markets))
+        .route("/version", get(version))
         .route("/opt", get(opt))
         .route("/desk", get(desk_h))
         .route("/admin/bets", get(admin_bets))

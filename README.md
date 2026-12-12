@@ -198,8 +198,10 @@ Supabase project (Postgres, plus Auth for logins).
 The tables get row-level security switched on with no policies, so Supabase's public REST API can't read them. Only
 the server, connecting as the database owner, can.
 
-It builds the `Containerfile` (Rust server, WebAssembly pricing and the site in one stage, a slim Debian image to run)
-and redeploys on every push to `main`.
+It builds the `Containerfile` (Rust server, WebAssembly pricing and the site, then a slim Debian image to run) and
+redeploys on every push to `main`. The Rust dependencies compile in their own cached layer (cargo-chef), so a push
+that doesn't touch `Cargo.toml`/`Cargo.lock` only recompiles Bracket's own crates and the site. `GET /api/version`
+shows which commit is live.
 
 Two things to know about the free tier:
 - **It would sleep, so it pings itself.** Render's free tier spins down after 15 minutes without visitors. In
@@ -312,6 +314,7 @@ Logged-in routes take `Authorization: Bearer <token>` (from `POST /api/session`)
 | `POST /api/me/name` | Rename yourself on the leaderboard: `{ name }` (3–20 letters, digits, `-`, `_`) |
 | `POST /api/bets` | Place a bet: `{ sym, series, side, lo, hi, stake, minMult }`. Derive expiries use `series: "opt:<expiry ms>"` |
 | `POST /api/bets/:id/close` | Close early: `{ minValue }` |
+| `GET /api/version` | The deployed git commit (`{ commit }`, from Render's `RENDER_GIT_COMMIT`; `dev` locally) |
 | `GET /api/markets` | Assets, practice expiries, pool, server time |
 | `GET /api/opt` | Derive expiries with their pricing curve and house book |
 | `GET /api/candles?sym=BTC&gran=900` | Price candles (`gran`: 60, 300, 900, 3600, 21600 s). Add `before=<unix s>` (and `limit`, max 300) for the page of older candles ending there |
