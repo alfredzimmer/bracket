@@ -1,0 +1,21 @@
+[package]
+name = "bracket-pricing"
+description = "Range-bet pricing shared by the server and (via WebAssembly) the browser. Pure maths, no I/O."
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[lib]
+name = "pricing"
+
+[dependencies]
+serde.workspace = true
+ts-rs = { version = "11", optional = true }
+
+[features]
+# `cargo test -p bracket-pricing --features ts export_bindings` writes the TypeScript types to web/src/gen/.
+ts = ["dep:ts-rs"]
+
+[dev-dependencies]
+serde_json.workspace = true
+proptest.workspace = true

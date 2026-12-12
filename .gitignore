@@ -2,3 +2,5 @@ node_modules
 dist
 data/*.db*
 .env
+target
+web/src/wasm

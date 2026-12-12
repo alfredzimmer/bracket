@@ -1,0 +1,268 @@
+//! Shadow hedger. It decides what it would trade and records simulated taker fills against the live venue quotes,
+//! but never sends an order. Policy: when a series' worst-case loss passes the limit, move the positions toward the
+//! book's target (net calls per strike, using OTM options plus the perp for put legs) by whichever fraction minimizes
+//! worst-case loss + what the trade gives up (spread crossed + fees). A hedge has to cut the worst case by more than it
+//! costs. Covering narrow ranges takes a condor much wider than the bet, so often the best fraction is zero and the
+//! house carries the risk.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Mutex;
+use std::time::Duration;
+
+use pricing::types::Venue;
+use rusqlite::{Connection, params};
+
+use super::book::{
+    BookDetail, ShadowRow, StrikeKey, book_for, kf, series_bets, series_fees, series_positions, target_calls,
+    unit_payoff,
+};
+use super::chains::{LiveSeries, live_series};
+use super::exec::{InstType, PERP_FEE, base_fee, fee_per_contract, instrument_name, otm_type, perp_name, quote_at};
+use crate::app::{App, Shared, now_ms};
+use crate::db::{bets_where, usd};
+
+const MIN_GAP_MS: i64 = 60_000;
+
+fn round_to(x: f64, step: f64) -> f64 {
+    if step > 0.0 { (x / step).round() * step } else { x }
+}
+
+fn when(expiry: i64) -> String {
+    chrono::DateTime::from_timestamp_millis(expiry).map(|d| d.format("%Y-%m-%dT%H:%M").to_string()).unwrap_or_default()
+}
+
+#[derive(Clone, Debug)]
+struct Trade {
+    instrument: String,
+    kind: InstType,
+    k: f64,
+    qty: f64,
+    price: f64,
+    mark: f64,
+    fee: f64,
+}
+
+/// Trades that move the series' positions to target. Legs below the venue minimum or without a quote are skipped.
+fn plan(s: &LiveSeries, positions: &[ShadowRow], target: &BTreeMap<StrikeKey, f64>) -> (Vec<Trade>, Vec<String>) {
+    let ch = &s.chain;
+    let mut held: BTreeMap<StrikeKey, (f64, f64)> = BTreeMap::new();
+    let mut perp = 0.0;
+    for p in positions {
+        match p.kind {
+            InstType::Perp => perp += p.qty,
+            InstType::C => held.entry(p.strike.to_bits()).or_default().0 += p.qty,
+            InstType::P => held.entry(p.strike.to_bits()).or_default().1 += p.qty,
+        }
+    }
+    let (mut trades, mut skipped) = (Vec::new(), Vec::new());
+    let mut puts_after = held.values().fold(0.0, |a, h| a + h.1);
+    let keys: BTreeSet<StrikeKey> = target.keys().chain(held.keys()).copied().collect();
+    for key in keys {
+        let k = kf(key);
+        let (hc, hp) = held.get(&key).copied().unwrap_or_default();
+        // Keep trading whichever instrument we already hold at this strike, so a moving forward doesn't cause churn.
+        let t = if hc != 0.0 {
+            InstType::C
+        } else if hp != 0.0 {
+            InstType::P
+        } else {
+            otm_type(ch, k)
+        };
+        let want = target.get(&key).copied().unwrap_or(0.0);
+        let qty = round_to(want - hc - hp, ch.amount_step);
+        if qty.abs() < ch.min_amount {
+            if (want - hc - hp).abs() > 1e-9 {
+                skipped.push(format!("{k}: {:.4} below min {}", want - hc - hp, ch.min_amount));
+            }
+            continue;
+        }
+        let qt = quote_at(ch, k, t);
+        let price = qt.map_or(0.0, |q| if qty > 0.0 { q.ask } else { q.bid });
+        let Some(qt) = qt.filter(|_| price > 0.0) else {
+            skipped.push(format!("{k}{}: no {}", t.as_str(), if qty > 0.0 { "ask" } else { "bid" }));
+            continue;
+        };
+        trades.push(Trade {
+            instrument: instrument_name(&s.sym, s.expiry, k, t),
+            kind: t,
+            k,
+            qty,
+            price,
+            mark: qt.mark,
+            fee: qty.abs() * fee_per_contract(ch, qt.mark) + base_fee(s.venue),
+        });
+        if t == InstType::P {
+            puts_after += qty;
+        }
+    }
+    // A put plus one unit of the underlying pays like a call, so the perp position always equals total puts held.
+    let perp_qty = round_to(puts_after - perp, ch.amount_step);
+    if perp_qty.abs() >= ch.min_amount {
+        trades.push(Trade {
+            instrument: perp_name(&s.sym),
+            kind: InstType::Perp,
+            k: 0.0,
+            qty: perp_qty,
+            price: ch.fwd,
+            mark: ch.fwd,
+            fee: perp_qty.abs() * ch.fwd * PERP_FEE,
+        });
+    }
+    (trades, skipped)
+}
+
+/// Fractions of the way to target the hedger considers.
+const STEPS: [f64; 4] = [0.25, 0.5, 0.75, 1.0];
+
+/// Worst-case loss of the series if `trades` were added to its current book.
+fn worst_after(d: &BookDetail, trades: &[Trade]) -> f64 {
+    let mut cash = d.book.cash;
+    for t in trades {
+        cash -= t.qty * t.price + t.fee;
+    }
+    let mut w = f64::NEG_INFINITY;
+    for (i, &sx) in d.book.grid.iter().enumerate() {
+        let h = d.book.hedge[i] + trades.iter().fold(0.0, |a, t| a + t.qty * unit_payoff(t.kind, t.k, sx));
+        w = w.max(d.book.liab[i] - h);
+    }
+    w - cash
+}
+
+fn hedge_series(app: &App, c: &mut Connection, s: &LiveSeries, now: i64, d: &BookDetail) -> rusqlite::Result<()> {
+    let positions = series_positions(c, s.venue, &s.sym, s.expiry)?;
+    let target = target_calls(&series_bets(c, &s.sym, s.expiry)?);
+    let mut held: BTreeMap<StrikeKey, f64> = BTreeMap::new();
+    for p in positions.iter().filter(|p| p.kind != InstType::Perp) {
+        *held.entry(p.strike.to_bits()).or_default() += p.qty;
+    }
+    let keys: BTreeSet<StrikeKey> = target.keys().chain(held.keys()).copied().collect();
+
+    let (mut best_f, mut best_worst, mut best_cost) = (0.0, d.worst_hedged, 0.0);
+    let (mut best_trades, mut best_skipped) = (Vec::new(), Vec::new());
+    for f in STEPS {
+        let partial: BTreeMap<StrikeKey, f64> = keys
+            .iter()
+            .map(|&k| {
+                let h = held.get(&k).copied().unwrap_or(0.0);
+                (k, h + f * (target.get(&k).copied().unwrap_or(0.0) - h))
+            })
+            .collect();
+        let (trades, skipped) = plan(s, &positions, &partial);
+        let worst = worst_after(d, &trades);
+        let cost = trades.iter().fold(0.0, |a, t| a + (t.price - t.mark) * t.qty + t.fee);
+        if !trades.is_empty() && worst + cost < best_worst + best_cost - 1.0 {
+            (best_f, best_worst, best_cost, best_trades, best_skipped) = (f, worst, cost, trades, skipped);
+        }
+    }
+    let why = format!("worst-case loss {:.0} > limit {}", d.worst_hedged, app.cfg.risk_limit);
+    if best_trades.is_empty() {
+        println!(
+            "[hedger] {} {}: {why}, but no hedge cuts it by more than it costs; carrying the risk",
+            s.sym,
+            when(s.expiry)
+        );
+        return Ok(());
+    }
+    let reason = format!(
+        "{why}; hedged {}% of the way to target → {best_worst:.0} for {best_cost:.0} in spread + fees",
+        best_f * 100.0
+    );
+    let t = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    for tr in &best_trades {
+        t.prepare_cached(
+            "INSERT INTO shadow_positions (venue, sym, expiry, instrument, type, strike, qty, cost) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT (venue, sym, expiry, instrument) DO UPDATE SET qty = qty + excluded.qty, cost = cost + excluded.cost",
+        )?
+        .execute(params![s.venue.as_str(), s.sym, s.expiry, tr.instrument, tr.kind.as_str(), tr.k, tr.qty, tr.qty * tr.price])?;
+        t.prepare_cached(
+            "INSERT INTO shadow_fills (t, venue, sym, expiry, instrument, qty, price, mark, fee, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )?
+        .execute(params![now, s.venue.as_str(), s.sym, s.expiry, tr.instrument, tr.qty, tr.price, tr.mark, tr.fee, reason])?;
+    }
+    t.commit()?;
+    let skipped =
+        if best_skipped.is_empty() { String::new() } else { format!(", skipped {}", best_skipped.join("; ")) };
+    println!("[hedger] {} {}: {} shadow fill(s) ({reason}){skipped}", s.sym, when(s.expiry), best_trades.len());
+    Ok(())
+}
+
+static LAST_HEDGE: Mutex<Option<HashMap<String, i64>>> = Mutex::new(None);
+
+pub fn hedge_once(app: &App, now: i64) -> rusqlite::Result<()> {
+    for s in live_series(app, now) {
+        if !s.open {
+            continue;
+        }
+        let key = format!("{}:{}", s.sym, s.expiry);
+        {
+            let mut last = LAST_HEDGE.lock().unwrap_or_else(|e| e.into_inner());
+            let last = last.get_or_insert_with(HashMap::new);
+            if now - last.get(&key).copied().unwrap_or(0) < MIN_GAP_MS {
+                continue;
+            }
+        }
+        let mut c = app.db.lock();
+        let d = book_for(&c, app.cfg.risk_limit, s.venue, &s.sym, s.expiry, &s.curve)?;
+        if d.worst_hedged <= app.cfg.risk_limit {
+            continue;
+        }
+        LAST_HEDGE.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(key, now);
+        hedge_series(app, &mut c, &s, now, &d)?;
+    }
+    Ok(())
+}
+
+pub fn start_hedger(app: &Shared) {
+    let app = app.clone();
+    tokio::spawn(async move {
+        let mut iv = tokio::time::interval(Duration::from_millis(app.cfg.hedge_every_ms as u64));
+        iv.tick().await;
+        loop {
+            iv.tick().await;
+            if let Err(e) = hedge_once(&app, now_ms()) {
+                eprintln!("[hedger] {e}");
+            }
+        }
+    });
+}
+
+/// Called once a series has settled: books what the hedge paid against what the bets paid, then clears the
+/// positions. Runs inside the settlement transaction.
+pub fn settle_shadow(
+    c: &Connection,
+    venue: Venue,
+    sym: &str,
+    expiry: i64,
+    price: f64,
+    now: i64,
+) -> rusqlite::Result<()> {
+    let positions = series_positions(c, venue, sym, expiry)?;
+    let all = bets_where(c, "kind = 'opt' AND sym = ? AND expires_at = ?", params![sym, expiry])?;
+    let (fee, _) = series_fees(c, venue, sym, expiry)?;
+    c.prepare_cached(
+        "INSERT OR REPLACE INTO shadow_results (venue, sym, expiry, settle_price, bets, stakes, paid_out, hedge_payoff, hedge_cost, hedge_fees, t)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    )?
+    .execute(params![
+        venue.as_str(),
+        sym,
+        expiry,
+        price,
+        all.len() as i64,
+        all.iter().fold(0.0, |a, b| a + usd(b.stake)),
+        all.iter().fold(0.0, |a, b| a + usd(b.returned.unwrap_or(0))),
+        positions.iter().fold(0.0, |a, p| a + p.qty * unit_payoff(p.kind, p.strike, price)),
+        positions.iter().fold(0.0, |a, p| a + p.cost),
+        fee,
+        now
+    ])?;
+    clear_shadow(c, venue, sym, expiry)
+}
+
+pub fn clear_shadow(c: &Connection, venue: Venue, sym: &str, expiry: i64) -> rusqlite::Result<()> {
+    c.execute(
+        "DELETE FROM shadow_positions WHERE venue = ? AND sym = ? AND expiry = ?",
+        params![venue.as_str(), sym, expiry],
+    )?;
+    Ok(())
+}

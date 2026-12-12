@@ -1,0 +1,375 @@
+//! HTTP routes, the live event stream (SSE) and, in production, the built site.
+
+use std::convert::Infallible;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use axum::Router;
+use axum::body::Bytes;
+use axum::extract::{Path, Query, Request, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::middleware::{self, Next};
+use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use futures_util::{Stream, StreamExt, stream};
+use pricing::markets::{ASSETS, CUTOFF_MS, series};
+use pricing::options::{opt_series_key, range_fair, range_shape, range_value};
+use pricing::types::{AssetInfo, AssetTick, CurvesEvent, MarketsResponse, OptSeriesInfo, PricesEvent};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio_stream::wrappers::BroadcastStream;
+use tower_http::services::{ServeDir, ServeFile};
+
+use crate::app::{App, Shared, now_ms};
+use crate::db::{UserRow, usd, user_by_token};
+use crate::engine::{self, account, close_bet, create_user, parse_place, place_bet, pool_info, reset_account};
+use crate::error::{ApiResult, http};
+use crate::feed::GRANS;
+use crate::options::book::book_for;
+use crate::options::chains::live_series;
+use crate::options::exec::{InstType, quote_at};
+use crate::options::research::spread_summary;
+
+type J = axum::Json<Value>;
+
+fn ok(v: impl serde::Serialize) -> Response {
+    (StatusCode::OK, [(header::CACHE_CONTROL, "no-store")], axum::Json(v)).into_response()
+}
+
+fn created(v: impl serde::Serialize) -> Response {
+    (StatusCode::CREATED, [(header::CACHE_CONTROL, "no-store")], axum::Json(v)).into_response()
+}
+
+fn body_json(b: &Bytes) -> ApiResult<Value> {
+    if b.len() > 10_000 {
+        return Err(http(413, "Request body is too large."));
+    }
+    if b.is_empty() {
+        return Ok(json!({}));
+    }
+    match serde_json::from_slice::<Value>(b) {
+        Ok(v @ Value::Object(_)) => Ok(v),
+        _ => Err(http(400, "Request body must be a JSON object.")),
+    }
+}
+
+fn bearer(h: &HeaderMap) -> Option<&str> {
+    let v = h.get(header::AUTHORIZATION)?.to_str().ok()?;
+    let (scheme, tok) = v.split_once(' ')?;
+    scheme.eq_ignore_ascii_case("bearer").then(|| tok.trim())
+}
+
+fn user_from(app: &App, token: Option<&str>) -> ApiResult<Option<UserRow>> {
+    Ok(match token.filter(|t| !t.is_empty()) {
+        Some(t) => user_by_token(&app.db.lock(), t)?,
+        None => None,
+    })
+}
+
+fn require_user(app: &App, h: &HeaderMap) -> ApiResult<UserRow> {
+    user_from(app, bearer(h))?.ok_or_else(|| http(401, "Your session has expired. Reload the page to start a new one."))
+}
+
+/* ---------- snapshots ---------- */
+
+pub fn snapshot(app: &App) -> ApiResult<PricesEvent> {
+    let now = now_ms();
+    let assets = app
+        .markets
+        .iter()
+        .map(|m| {
+            (
+                m.cfg.sym.to_string(),
+                AssetTick { price: m.price(), chg24h: m.change_24h(now), live: m.live(now, app.cfg.stale_ms) },
+            )
+        })
+        .collect();
+    Ok(PricesEvent { t: now, assets, pool: pool_info(&app.db.lock())? })
+}
+
+pub fn curves_snapshot(app: &App) -> ApiResult<CurvesEvent> {
+    let now = now_ms();
+    let c = app.db.lock();
+    let mut out = Vec::new();
+    for s in live_series(app, now) {
+        let book = book_for(&c, app.cfg.risk_limit, s.venue, &s.sym, s.expiry, &s.curve)?.book;
+        out.push(OptSeriesInfo {
+            key: opt_series_key(s.expiry),
+            sym: s.sym,
+            venue: s.venue,
+            expiry: s.expiry,
+            open: s.open,
+            curve: (*s.curve).clone(),
+            book,
+        });
+    }
+    Ok(CurvesEvent { t: now, series: out })
+}
+
+/// Everything the Desk page shows: spread stats, and the book and shadow hedger per series.
+fn desk(app: &App) -> ApiResult<Value> {
+    let now = now_ms();
+    let c = app.db.lock();
+    let mut series = Vec::new();
+    for s in live_series(app, now) {
+        let d = book_for(&c, app.cfg.risk_limit, s.venue, &s.sym, s.expiry, &s.curve)?;
+        let liab_value = d.bets.iter().fold(0.0, |a, b| {
+            let v = if b.wl <= 0.0 {
+                range_fair(&s.curve, b.side, b.lo, b.hi)
+            } else {
+                range_shape(&s.curve.strikes, b.lo, b.hi).map_or(b.prob, |sh| range_value(&s.curve, &sh, b.side))
+            };
+            a + usd(b.payout) * v
+        });
+        let positions: Vec<Value> = d
+            .positions
+            .iter()
+            .map(|p| {
+                let mark = if p.kind == InstType::Perp { s.chain.fwd } else { quote_at(&s.chain, p.strike, p.kind).map_or(0.0, |q| q.mark) };
+                json!({ "instrument": p.instrument, "type": p.kind.as_str(), "strike": p.strike, "qty": p.qty, "cost": p.cost, "mark": mark, "value": p.qty * mark })
+            })
+            .collect();
+        // Hedge P&L at marks: value now minus what was paid, less fees. (A perp's "value" is its notional, so the raw
+        // sum would be dominated by it; its entry cost sits in cash.)
+        let hedge_value: f64 = positions.iter().map(|p| p["value"].as_f64().unwrap_or(0.0)).sum();
+        let hedge_pnl = positions
+            .iter()
+            .map(|p| p["value"].as_f64().unwrap_or(0.0) - p["cost"].as_f64().unwrap_or(0.0))
+            .sum::<f64>()
+            - d.fees;
+        series.push(json!({
+            "sym": s.sym, "venue": s.venue, "expiry": s.expiry, "open": s.open, "fwd": s.curve.fwd, "atmIv": s.curve.atm_iv,
+            "grid": d.book.grid, "liab": d.book.liab, "hedge": d.book.hedge, "cash": d.book.cash, "limit": d.book.limit,
+            "bets": d.bets.len(), "stakes": d.stakes, "fees": d.fees, "slippage": d.slippage,
+            "worstHedged": d.worst_hedged, "worstUnhedged": d.worst_unhedged,
+            "liabValue": liab_value, "hedgePnl": hedge_pnl, "pnl": d.book.cash + hedge_value - liab_value,
+            "positions": positions,
+        }));
+    }
+    let fills: Vec<Value> = c
+        .prepare_cached("SELECT id, t, venue, sym, expiry, instrument, qty, price, mark, fee, note FROM shadow_fills ORDER BY id DESC LIMIT 60")?
+        .query_map([], |r| {
+            Ok(json!({
+                "id": r.get::<_, i64>(0)?, "t": r.get::<_, i64>(1)?, "venue": r.get::<_, String>(2)?, "sym": r.get::<_, String>(3)?,
+                "expiry": r.get::<_, i64>(4)?, "instrument": r.get::<_, String>(5)?, "qty": r.get::<_, f64>(6)?,
+                "price": r.get::<_, f64>(7)?, "mark": r.get::<_, f64>(8)?, "fee": r.get::<_, f64>(9)?, "note": r.get::<_, String>(10)?,
+            }))
+        })?
+        .collect::<Result<_, _>>()?;
+    let results: Vec<Value> = c
+        .prepare_cached(
+            "SELECT venue, sym, expiry, settle_price, bets, stakes, paid_out, hedge_payoff, hedge_cost, hedge_fees, t FROM shadow_results ORDER BY expiry DESC LIMIT 50",
+        )?
+        .query_map([], |r| {
+            Ok(json!({
+                "venue": r.get::<_, String>(0)?, "sym": r.get::<_, String>(1)?, "expiry": r.get::<_, i64>(2)?,
+                "settle_price": r.get::<_, f64>(3)?, "bets": r.get::<_, i64>(4)?, "stakes": r.get::<_, f64>(5)?,
+                "paid_out": r.get::<_, f64>(6)?, "hedge_payoff": r.get::<_, f64>(7)?, "hedge_cost": r.get::<_, f64>(8)?,
+                "hedge_fees": r.get::<_, f64>(9)?, "t": r.get::<_, i64>(10)?,
+            }))
+        })?
+        .collect::<Result<_, _>>()?;
+    Ok(json!({
+        "t": now,
+        "riskLimit": app.cfg.risk_limit,
+        "spreads": spread_summary(&c, now - 24 * 3_600_000)?,
+        "series": series,
+        "fills": fills,
+        "results": results,
+    }))
+}
+
+/* ---------- handlers ---------- */
+
+async fn markets(State(app): State<Shared>) -> ApiResult<Response> {
+    let now = now_ms();
+    let assets = ASSETS
+        .iter()
+        .map(|a| {
+            let m = app.market(a.sym).expect("one market per asset");
+            AssetInfo {
+                sym: a.sym.into(),
+                name: a.name.into(),
+                dec: a.dec,
+                vol: a.vol,
+                source: m.source(),
+                price: m.price(),
+                chg24h: m.change_24h(now),
+                live: m.live(now, app.cfg.stale_ms),
+            }
+        })
+        .collect();
+    let body = MarketsResponse {
+        server_time: now,
+        cutoff_ms: CUTOFF_MS,
+        series: series(),
+        pool: pool_info(&app.db.lock())?,
+        assets,
+    };
+    Ok(ok(body))
+}
+
+async fn opt(State(app): State<Shared>) -> ApiResult<Response> {
+    Ok(ok(curves_snapshot(&app)?))
+}
+
+async fn desk_h(State(app): State<Shared>) -> ApiResult<Response> {
+    Ok(ok(desk(&app)?))
+}
+
+#[derive(Deserialize)]
+struct CandleQ {
+    sym: Option<String>,
+    gran: Option<String>,
+}
+
+async fn candles(State(app): State<Shared>, Query(q): Query<CandleQ>) -> ApiResult<Response> {
+    let m = app.market(q.sym.as_deref().unwrap_or_default()).ok_or_else(|| http(400, "Unknown market."))?;
+    let gran = q.gran.and_then(|g| g.parse::<i64>().ok()).filter(|g| GRANS.contains(g));
+    let Some(gran) = gran else {
+        let list: Vec<String> = GRANS.iter().map(|g| g.to_string()).collect();
+        return Err(http(400, format!("gran must be one of {}.", list.join(", "))));
+    };
+    Ok(ok(m.candles(gran)))
+}
+
+#[derive(Deserialize)]
+struct StreamQ {
+    token: Option<String>,
+}
+
+fn sse_event(name: &str, data: &str) -> SseEvent {
+    SseEvent::default().event(name).data(data)
+}
+
+async fn stream_h(
+    State(app): State<Shared>,
+    Query(q): Query<StreamQ>,
+) -> ApiResult<Sse<impl Stream<Item = Result<SseEvent, Infallible>>>> {
+    let user = user_from(&app, q.token.as_deref())?.map(|u| u.id);
+    let rx = app.events.subscribe();
+    let first = vec![
+        Ok(SseEvent::default().retry(Duration::from_millis(2000)).comment("hello")),
+        Ok(sse_event("prices", &serde_json::to_string(&snapshot(&app)?).unwrap_or_default())),
+        Ok(sse_event("curves", &serde_json::to_string(&curves_snapshot(&app)?).unwrap_or_default())),
+    ];
+    let live = BroadcastStream::new(rx).filter_map(move |ev| {
+        let user = user.clone();
+        async move {
+            let ev = ev.ok()?;
+            match &ev.user {
+                Some(u) if Some(u) != user.as_ref() => None,
+                _ => Some(Ok(sse_event(ev.name, &ev.data))),
+            }
+        }
+    });
+    Ok(Sse::new(stream::iter(first).chain(live)).keep_alive(KeepAlive::new().interval(Duration::from_secs(20))))
+}
+
+async fn session(State(app): State<Shared>) -> ApiResult<Response> {
+    let u = create_user(&app)?;
+    Ok(created(json!({ "token": u.token, "account": account(&app, &u.id)? })))
+}
+
+async fn me(State(app): State<Shared>, h: HeaderMap) -> ApiResult<Response> {
+    let u = require_user(&app, &h)?;
+    Ok(ok(account(&app, &u.id)?))
+}
+
+async fn me_reset(State(app): State<Shared>, h: HeaderMap) -> ApiResult<Response> {
+    let u = require_user(&app, &h)?;
+    reset_account(&app, &u.id)?;
+    Ok(ok(account(&app, &u.id)?))
+}
+
+async fn me_name(State(app): State<Shared>, h: HeaderMap, body: Bytes) -> ApiResult<Response> {
+    let u = require_user(&app, &h)?;
+    let b = body_json(&body)?;
+    engine::rename(&app, &u.id, b["name"].as_str().unwrap_or_default())?;
+    Ok(ok(account(&app, &u.id)?))
+}
+
+async fn bets_place(State(app): State<Shared>, h: HeaderMap, body: Bytes) -> ApiResult<Response> {
+    let u = require_user(&app, &h)?;
+    let inp = parse_place(&body_json(&body)?)?;
+    let bet = place_bet(&app, &u.id, &inp)?;
+    if bet.kind == pricing::types::BetKind::Opt {
+        app.book_changed.notify_one();
+    }
+    Ok(created(json!({ "bet": bet, "account": account(&app, &u.id)? })))
+}
+
+async fn bets_close(
+    State(app): State<Shared>,
+    h: HeaderMap,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> ApiResult<Response> {
+    let u = require_user(&app, &h)?;
+    let id: i64 = id.parse().map_err(|_| http(404, "Not found."))?;
+    let b = body_json(&body)?;
+    let bet = close_bet(&app, &u.id, id, b["minValue"].as_f64())?;
+    if bet.kind == pricing::types::BetKind::Opt {
+        app.book_changed.notify_one();
+    }
+    Ok(ok(json!({ "bet": bet, "account": account(&app, &u.id)? })))
+}
+
+async fn recent(State(app): State<Shared>) -> ApiResult<Response> {
+    Ok(ok(engine::recent(&app.db.lock())?))
+}
+
+async fn leaderboard(State(app): State<Shared>, h: HeaderMap) -> ApiResult<Response> {
+    let you = user_from(&app, bearer(&h))?.map(|u| u.id);
+    Ok(ok(engine::leaderboard(&app, you.as_deref())?))
+}
+
+async fn not_found() -> ApiResult<J> {
+    Err(http(404, "Not found."))
+}
+
+/* ---------- static files (production) ---------- */
+
+async fn cache_headers(req: Request, next: Next) -> Response {
+    let path = req.uri().path();
+    if path.starts_with("/api/") {
+        return next.run(req).await;
+    }
+    let immutable = path.starts_with("/assets/");
+    let mut res = next.run(req).await;
+    let v = if immutable { "public, max-age=31536000, immutable" } else { "no-cache" };
+    res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static(v));
+    res
+}
+
+async fn dev_only() -> ApiResult<J> {
+    Err(http(404, "In development, open the Vite dev server instead."))
+}
+
+pub fn router(app: Shared) -> Router {
+    let api = Router::new()
+        .route("/markets", get(markets))
+        .route("/opt", get(opt))
+        .route("/desk", get(desk_h))
+        .route("/candles", get(candles))
+        .route("/stream", get(stream_h))
+        .route("/session", post(session))
+        .route("/me", get(me))
+        .route("/me/reset", post(me_reset))
+        .route("/me/name", post(me_name))
+        .route("/bets", post(bets_place))
+        .route("/bets/{id}/close", post(bets_close))
+        .route("/recent", get(recent))
+        .route("/leaderboard", get(leaderboard))
+        .fallback(not_found);
+    let r = Router::new().nest("/api", api);
+    let r = if app.cfg.prod {
+        let dist = PathBuf::from(&app.cfg.dist_dir);
+        let site = ServeDir::new(&dist).fallback(ServeFile::new(dist.join("index.html")));
+        r.fallback_service(site).layer(middleware::from_fn(cache_headers))
+    } else {
+        r.fallback(dev_only)
+    };
+    r.with_state(app)
+}

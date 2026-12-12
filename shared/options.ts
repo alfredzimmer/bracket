@@ -340,7 +340,8 @@ export function rangeFair(c: OptCurve, side: Side, lo: number, hi: number): numb
   const pb = probBelowFn(c);
   const floor = Math.max(0, condorMid(c, innerCondor(c.strikes, lo, hi)));
   const cap = Math.min(1, condorMid(c, outerCondor(c.strikes, lo, hi)) || 1);
-  const pin = Math.min(cap, Math.max(floor, pb(hi) - pb(lo)));
+  // Clamped to [0, 1]: noisy marks can price the outer condor below zero, which would make the cap negative.
+  const pin = Math.min(1, Math.max(0, Math.min(cap, Math.max(floor, pb(hi) - pb(lo)))));
   return side === 'in' ? pin : 1 - pin;
 }
 

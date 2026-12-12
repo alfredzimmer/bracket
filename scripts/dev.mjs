@@ -1,8 +1,15 @@
-// Runs the API server (with --watch) and the Vite dev server together.
-import { spawn } from 'node:child_process';
+// Runs the Rust API server and the Vite dev server together. Rebuilds the WebAssembly pricing first if it's missing.
+//   pnpm dev
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+
+if (!existsSync('web/src/wasm/pricing_wasm.js')) {
+  const r = spawnSync(process.execPath, ['scripts/build-wasm.mjs', '--dev'], { stdio: 'inherit' });
+  if (r.status) process.exit(r.status);
+}
 
 const procs = [
-  spawn(process.execPath, ['--watch', 'server/index.ts'], { stdio: 'inherit' }),
+  spawn('cargo', ['run', '-q', '-p', 'bracket-server'], { stdio: 'inherit' }),
   spawn(process.execPath, ['node_modules/vite/bin/vite.js'], { stdio: 'inherit' }),
 ];
 const stop = () => { for (const p of procs) p.kill('SIGTERM'); process.exit(); };

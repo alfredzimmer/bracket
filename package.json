@@ -3,16 +3,17 @@
   "private": true,
   "type": "module",
   "packageManager": "pnpm@11.13.1",
-  "engines": {
-    "node": ">=24"
-  },
   "scripts": {
     "dev": "node scripts/dev.mjs",
-    "server": "node --watch server/index.ts",
-    "build": "vite build",
-    "start": "NODE_ENV=production node server/index.ts",
+    "server": "cargo run -p bracket-server",
+    "build": "node scripts/build-wasm.mjs && vite build && cargo build --release -p bracket-server",
+    "build:web": "node scripts/build-wasm.mjs && vite build",
+    "build:wasm": "node scripts/build-wasm.mjs",
+    "gen:types": "node scripts/gen-types.mjs",
+    "start": "PROD=1 ./target/release/bracket",
+    "test": "cargo test --workspace && tsc --noEmit",
     "typecheck": "tsc --noEmit",
-    "report": "node scripts/report.ts"
+    "report": "cargo run -q --release -p bracket-server -- report"
   },
   "dependencies": {
     "react": "^19.3.1",
@@ -25,5 +26,8 @@
     "@vitejs/plugin-react": "^6.2.1",
     "typescript": "^7.0.2",
     "vite": "^8.3.5"
+  },
+  "engines": {
+    "node": ">=24"
   }
 }
