@@ -31,14 +31,14 @@ fn when(expiry: i64) -> String {
 }
 
 #[derive(Clone, Debug)]
-struct Trade {
-    instrument: String,
-    kind: InstType,
-    k: f64,
-    qty: f64,
-    price: f64,
-    mark: f64,
-    fee: f64,
+pub struct Trade {
+    pub instrument: String,
+    pub kind: InstType,
+    pub k: f64,
+    pub qty: f64,
+    pub price: f64,
+    pub mark: f64,
+    pub fee: f64,
 }
 
 /// Trades that move the series' positions to target. Legs below the venue minimum or without a quote are skipped.
@@ -75,11 +75,25 @@ fn plan(s: &LiveSeries, positions: &[ShadowRow], target: &BTreeMap<StrikeKey, f6
             }
             continue;
         }
-        let qt = quote_at(ch, k, t);
-        let price = qt.map_or(0.0, |q| if qty > 0.0 { q.ask } else { q.bid });
-        let Some(qt) = qt.filter(|_| price > 0.0) else {
-            skipped.push(format!("{k}{}: no {}", t.as_str(), if qty > 0.0 { "ask" } else { "bid" }));
-            continue;
+        // The side we need: the ask to buy, the bid to sell. With nothing held here yet, an unquoted call can be
+        // swapped for the put at the same strike (or the reverse): with the perp below they pay the same, so a
+        // missing quote doesn't leave a leg of the hedge uncovered.
+        let side_px = |t: InstType| {
+            quote_at(ch, k, t).and_then(|q| {
+                let p = if qty > 0.0 { q.ask } else { q.bid };
+                (p > 0.0).then_some((q, p))
+            })
+        };
+        let other = if t == InstType::C { InstType::P } else { InstType::C };
+        let (t, qt, price) = match side_px(t) {
+            Some((q, p)) => (t, q, p),
+            None => match side_px(other).filter(|_| hc == 0.0 && hp == 0.0) {
+                Some((q, p)) => (other, q, p),
+                None => {
+                    skipped.push(format!("{k}{}: no {}", t.as_str(), if qty > 0.0 { "ask" } else { "bid" }));
+                    continue;
+                }
+            },
         };
         trades.push(Trade {
             instrument: instrument_name(&s.sym, s.expiry, k, t),
@@ -112,6 +126,37 @@ fn plan(s: &LiveSeries, positions: &[ShadowRow], target: &BTreeMap<StrikeKey, f6
 
 /// Fractions of the way to target the hedger considers.
 const STEPS: [f64; 4] = [0.25, 0.5, 0.75, 1.0];
+
+/// The full hedge of a series on the venue at live quotes: the trades that take its positions all the way to the
+/// book's target, what they'd cost, and the house result at each settlement price afterwards. Nothing is traded;
+/// the Desk shows it as the "fully hedged" alternative to carrying or partly hedging the risk.
+pub struct FullHedge {
+    pub trades: Vec<Trade>,
+    /// Legs that couldn't be traded (below the venue minimum, or no quote on the side needed).
+    pub skipped: Vec<String>,
+    /// Spread crossed plus fees: what the hedge gives up against marks.
+    pub cost: f64,
+    pub worst: f64,
+    /// House P&L at each grid price of the book, with the hedge on.
+    pub profile: Vec<f64>,
+}
+
+pub fn full_hedge(s: &LiveSeries, d: &BookDetail) -> FullHedge {
+    let (trades, skipped) = plan(s, &d.positions, &target_calls(&d.bets));
+    let cost = trades.iter().fold(0.0, |a, t| a + (t.price - t.mark) * t.qty + t.fee);
+    let cash = trades.iter().fold(d.book.cash, |a, t| a - t.qty * t.price - t.fee);
+    let profile = d
+        .book
+        .grid
+        .iter()
+        .enumerate()
+        .map(|(i, &sx)| {
+            let h = d.book.hedge[i] + trades.iter().fold(0.0, |a, t| a + t.qty * unit_payoff(t.kind, t.k, sx));
+            cash + h - d.book.liab[i]
+        })
+        .collect();
+    FullHedge { worst: worst_after(d, &trades), cost, trades, skipped, profile }
+}
 
 /// Worst-case loss of the series if `trades` were added to its current book.
 fn worst_after(d: &BookDetail, trades: &[Trade]) -> f64 {

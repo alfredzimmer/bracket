@@ -134,6 +134,23 @@ export interface DeskSeries {
   worstHedged: number; worstUnhedged: number;
   liabValue: number; hedgePnl: number; pnl: number;
   positions: DeskPosition[];
+  /** Covering the whole book on the venue now, at live bid/ask (shown, never traded). */
+  fullHedge: FullHedge;
+}
+
+/** One leg of the full hedge: qty > 0 buys at the ask, < 0 sells at the bid. Per-contract prices; fee in USD. */
+export interface HedgeTrade { instrument: string; type: 'C' | 'P' | 'PERP'; strike: number; qty: number; price: number; mark: number; fee: number }
+
+export interface FullHedge {
+  trades: HedgeTrade[];
+  /** Legs that couldn't be traded (below the venue minimum, or no quote). */
+  skipped: string[];
+  /** Spread crossed + fees, against marks. */
+  cost: number;
+  /** Worst loss at settlement with the full hedge on (positive = a loss). */
+  worst: number;
+  /** House P&L at each grid price with the full hedge on. */
+  profile: number[];
 }
 
 export interface DeskFill { id: number; t: number; venue: string; sym: string; expiry: number; instrument: string; qty: number; price: number; mark: number; fee: number; note: string }
@@ -143,14 +160,7 @@ export interface DeskResult {
   hedge_payoff: number; hedge_cost: number; hedge_fees: number; t: number;
 }
 
-/** Options-backed flow from one trader style ("human" for people), from the house's side. */
-export interface TraderFlow {
-  style: string; traders: number; bets: number; openBets: number; stakes: number; avgMult: number;
-  /** House result on finished bets (stakes − payouts), on open bets at option marks (stakes − value), and both. */
-  realized: number; openPnl: number; pnl: number;
-}
-
-export interface DeskData { t: number; riskLimit: number; traders: TraderFlow[]; spreads: SpreadRow[]; series: DeskSeries[]; fills: DeskFill[]; results: DeskResult[] }
+export interface DeskData { t: number; riskLimit: number; spreads: SpreadRow[]; series: DeskSeries[]; fills: DeskFill[]; results: DeskResult[] }
 
 /** An open bet as the admin sees it: who placed it, their style ("human" for people), and its value now. */
 export interface AdminBet { bet: Bet; trader: string; style: string; value: number }

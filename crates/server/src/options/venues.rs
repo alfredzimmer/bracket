@@ -1,6 +1,7 @@
 //! Read-only adapters for Derive and Hypercall public market data. No keys, no orders.
 //! Each venue is reduced to the same Chain shape: one expiry, one row per strike, call and put quotes.
 
+use pricing::markets::venue_currency;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::sync::OnceLock;
@@ -99,7 +100,7 @@ pub async fn derive_expiries(app: &App, sym: &str) -> Result<Vec<DeriveExpiry>> 
     let r = derive(
         app,
         "public/get_all_instruments",
-        json!({ "instrument_type": "option", "currency": sym, "expired": false, "page_size": 1000 }),
+        json!({ "instrument_type": "option", "currency": venue_currency(sym), "expired": false, "page_size": 1000 }),
     )
     .await?;
     Ok(parse_derive_instruments(&r))
@@ -138,7 +139,7 @@ pub async fn derive_chain(app: &App, sym: &str, e: &DeriveExpiry) -> Result<Chai
     let r = derive(
         app,
         "public/get_tickers",
-        json!({ "instrument_type": "option", "currency": sym, "expiry_date": yyyymmdd(e.expiry) }),
+        json!({ "instrument_type": "option", "currency": venue_currency(sym), "expiry_date": yyyymmdd(e.expiry) }),
     )
     .await?;
     Ok(parse_derive_tickers(sym, e, &r, now_ms()))
@@ -178,7 +179,7 @@ pub fn parse_derive_tickers(sym: &str, e: &DeriveExpiry, r: &Value, now: i64) ->
 
 /// Settlement prices Derive has published for `sym`, keyed by expiry (ms).
 pub async fn derive_settlements(app: &App, sym: &str) -> Result<HashMap<i64, f64>> {
-    let r = derive(app, "public/get_option_settlement_prices", json!({ "currency": sym })).await?;
+    let r = derive(app, "public/get_option_settlement_prices", json!({ "currency": venue_currency(sym) })).await?;
     Ok(r["expiries"]
         .as_array()
         .into_iter()

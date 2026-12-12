@@ -88,10 +88,11 @@ fn strike_name(k: f64) -> String {
     s.replace('.', "_")
 }
 
+/// The venue's instrument name, e.g. BTC-20261213-48000-C (gold is XAUT on Derive).
 pub fn instrument_name(sym: &str, expiry: i64, k: f64, t: InstType) -> String {
-    format!("{sym}-{}-{}-{}", yyyymmdd(expiry), strike_name(k), t.as_str())
+    format!("{}-{}-{}-{}", pricing::markets::venue_currency(sym), yyyymmdd(expiry), strike_name(k), t.as_str())
 }
 
 pub fn perp_name(sym: &str) -> String {
-    format!("{sym}-PERP")
+    format!("{}-PERP", pricing::markets::venue_currency(sym))
 }

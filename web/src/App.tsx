@@ -232,15 +232,15 @@ function Terminal({ b, account }: { b: BracketState; account: Account }) {
 
       {b.offline && <div className="banner">Live prices disconnected. Reconnecting… Betting is paused until prices resume.</div>}
 
-      <nav className="assets" aria-label="Favorite markets">
-        {b.assets.filter(a => favs.includes(a.sym) || a.sym === sym).map(a => (
+      {favs.length > 0 && <nav className="assets" aria-label="Favorite markets">
+        {b.assets.filter(a => favs.includes(a.sym)).map(a => (
           <button key={a.sym} className={`asset${a.sym === sym ? ' on' : ''}`} onClick={() => pickSym(a.sym)}>
             <b>{a.sym}</b>
             <span className="num">{a.price > 0 ? fmtPx(a.price, a.dec) : '—'}</span>
             <span className={`num ${a.chg24h >= 0 ? 'up' : 'down'}`}>{signedPct(a.chg24h)}</span>
           </button>
         ))}
-      </nav>
+      </nav>}
 
       <section className="mkt">
         <div className="sym">

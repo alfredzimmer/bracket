@@ -183,7 +183,7 @@ export function Landing({ b }: { b: BracketState }) {
       <section className="hero">
         <h1>Bet where prices <em>settle</em>.</h1>
         <p className="lede">
-          Pick {hedged.length ? hedged.join(', ').replace(/, ([^,]*)$/, ' or $1') : 'an asset'} and draw a range. If the price lands inside it on the date
+          Pick {hedged.length > 4 ? `one of ${hedged.length} markets` : hedged.length ? hedged.join(', ').replace(/, ([^,]*)$/, ' or $1') : 'an asset'} and draw a range. If the price lands inside it on the date
           you pick, you get paid.
         </p>
         {series.length

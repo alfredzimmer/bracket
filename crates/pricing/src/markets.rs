@@ -35,17 +35,37 @@ const fn asset(
     AssetConfig { sym, name, dec, vol, source, product: Some(product), seed, opt }
 }
 
+const DERIVE: Option<Venue> = Some(Venue::Derive);
+
+/// Every market. Those with `opt` have options-backed expiries priced off that venue's listed options; all of them
+/// also have practice expiries. Spot comes from Coinbase or Hyperliquid (main perps, or trade.xyz's 24/7 HIP-3 perps
+/// for stocks, indices and commodities, which track the underlying while its home market is open and trade on their
+/// own book when it's closed).
 pub const ASSETS: &[AssetConfig] = &[
-    asset("BTC", "Bitcoin", 0, 0.5, PriceSource::Coinbase, "BTC-USD", Some(Venue::Derive), 76000.0),
-    asset("ETH", "Ethereum", 1, 0.65, PriceSource::Coinbase, "ETH-USD", Some(Venue::Derive), 3400.0),
-    asset("SOL", "Solana", 2, 0.85, PriceSource::Coinbase, "SOL-USD", Some(Venue::Derive), 170.0),
-    // Traditional assets come from trade.xyz's 24/7 perps on Hyperliquid (HIP-3 dex 'xyz'). They track the underlying
-    // when its home market is open and trade on their own order book when it's closed (nights, weekends).
-    asset("XAU", "Gold", 1, 0.16, PriceSource::Hyperliquid, "xyz:GOLD", None, 3560.0),
-    asset("NVDA", "NVIDIA", 2, 0.5, PriceSource::Hyperliquid, "xyz:NVDA", None, 153.0),
-    asset("WTI", "Crude oil", 2, 0.35, PriceSource::Hyperliquid, "xyz:CL", None, 81.5),
+    asset("BTC", "Bitcoin", 0, 0.5, PriceSource::Coinbase, "BTC-USD", DERIVE, 76000.0),
+    asset("ETH", "Ethereum", 1, 0.65, PriceSource::Coinbase, "ETH-USD", DERIVE, 3400.0),
+    asset("SOL", "Solana", 2, 0.85, PriceSource::Coinbase, "SOL-USD", DERIVE, 170.0),
+    asset("XRP", "XRP", 4, 0.8, PriceSource::Hyperliquid, "XRP", DERIVE, 0.78),
+    asset("HYPE", "Hyperliquid", 2, 0.9, PriceSource::Hyperliquid, "HYPE", DERIVE, 59.0),
+    asset("ZEC", "Zcash", 1, 1.0, PriceSource::Hyperliquid, "ZEC", DERIVE, 720.0),
+    asset("VVV", "Venice", 2, 1.1, PriceSource::Hyperliquid, "VVV", DERIVE, 22.0),
+    asset("LIT", "Lighter", 3, 1.1, PriceSource::Hyperliquid, "LIT", DERIVE, 1.9),
+    asset("PUMP", "Pump.fun", 6, 1.3, PriceSource::Hyperliquid, "PUMP", DERIVE, 0.0024),
+    asset("US500", "S&P 500", 1, 0.17, PriceSource::Hyperliquid, "xyz:SP500", DERIVE, 7100.0),
+    asset("US100", "Nasdaq 100", 0, 0.21, PriceSource::Hyperliquid, "xyz:XYZ100", DERIVE, 26400.0),
+    asset("NVDA", "NVIDIA", 2, 0.5, PriceSource::Hyperliquid, "xyz:NVDA", DERIVE, 153.0),
+    asset("XAU", "Gold", 1, 0.16, PriceSource::Hyperliquid, "xyz:GOLD", DERIVE, 3560.0),
+    asset("WTI", "Crude oil", 2, 0.35, PriceSource::Hyperliquid, "xyz:CL", DERIVE, 81.5),
     asset("EURUSD", "Euro / Dollar", 4, 0.07, PriceSource::Hyperliquid, "xyz:EUR", None, 1.097),
 ];
+
+/// The options venue's name for a market, where it differs from ours (Derive lists gold as XAUT, tokenized gold).
+pub fn venue_currency(sym: &str) -> &str {
+    match sym {
+        "XAU" => "XAUT",
+        s => s,
+    }
+}
 
 pub fn asset_by_sym(sym: &str) -> Option<&'static AssetConfig> {
     ASSETS.iter().find(|a| a.sym == sym)

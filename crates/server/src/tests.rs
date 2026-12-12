@@ -373,6 +373,12 @@ async fn options_backed_bet_hedge_and_settle() {
     .await
     .unwrap();
     assert!(d.worst_hedged > app.cfg.risk_limit, "{}", d.worst_hedged);
+    // With tight quotes and a bet on listed strikes, covering the book fully nearly removes the risk.
+    let full = crate::options::hedger::full_hedge(&series[0], &d);
+    assert!(!full.trades.is_empty() && full.skipped.is_empty(), "{:?}", full.skipped);
+    // It can't reach zero: the covering condor spans the strikes around the range, which costs more than the bet.
+    assert!(full.worst < d.worst_unhedged * 0.5, "full {} vs unhedged {}", full.worst, d.worst_unhedged);
+    assert_eq!(full.profile.len(), d.book.grid.len());
     crate::options::hedger::hedge_once(&app, now_ms()).await.unwrap();
     assert!(count(&app, "SELECT COUNT(*) FROM shadow_positions").await > 0, "hedger should have traded");
 
