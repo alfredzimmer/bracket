@@ -151,7 +151,8 @@ async fn ensure_bots(app: &App, n: usize) -> DbResult<Vec<(String, String)>> {
         )
         .bind(&id)
         .bind(format!("bot-{}", uuid::Uuid::new_v4().simple()))
-        .bind(format!("{}-{:03}", style.name(), i + 1))
+        // Named like a person's default account, so nobody can tell bots apart or read their style.
+        .bind(format!("trader-{}", &uuid::Uuid::new_v4().simple().to_string()[..4]))
         .bind(cents(app.cfg.start_balance))
         .bind(now + i as i64)
         .bind(style.name())

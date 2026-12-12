@@ -157,7 +157,7 @@ Code: `crates/server/src/auth.rs`, `engine::login`, `web/src/auth.ts`, `web/src/
 ### Bots
 
 `BOTS=<count>` runs simulated traders, so the house book has flow even with no visitors. Each bot is an ordinary
-paper account (named after its style, like `scalper-007`) and bets through the same code as people, on the
+paper account named like anyone else's (`trader-` and four hex digits, so bots can't be told apart) and bets through the same code as people, on the
 Derive-backed expiries only. Ten styles, in fixed proportions: scalpers (tight ranges, nearest expiry, out within the
 hour), degens (random everything), trend followers and faders (leaning with or against the last 24 hours), farmers
 (wide, low-paying ranges with big stakes), breakout traders (outside bets), lotto players (narrow long shots), closers
