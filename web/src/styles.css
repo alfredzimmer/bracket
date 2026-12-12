@@ -593,8 +593,6 @@ table.chain td { padding-top: 5px; padding-bottom: 5px; }
 .lx-ridge-fill { fill: var(--bg); }
 .lx-ridge-line { fill: none; stroke: var(--accent); stroke-width: 1.3; vector-effect: non-scaling-stroke; }
 @keyframes lx-rise { from { opacity: 0; transform: translateY(18px); } to { opacity: 1; transform: none; } }
-.lx-ridge-label { position: absolute; left: max(20px, 5vw); bottom: 18px; display: flex; flex-direction: column; gap: 3px; font-size: 11px; letter-spacing: .14em; color: var(--accent); font-weight: 600; }
-.lx-ridge-cap { letter-spacing: .02em; font-weight: 400; color: var(--muted); }
 .lx-sec { max-width: 1120px; margin: 0 auto; padding: 84px max(20px, 4vw) 24px; }
 .lx-sec-h { max-width: 640px; margin-bottom: 30px; }
 .lx-eyebrow { font-size: 11px; font-weight: 700; letter-spacing: .2em; text-transform: uppercase; color: var(--accent); }

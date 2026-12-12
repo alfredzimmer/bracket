@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ASSET_BY_SYM, densityFn, niceStep, probBelowFn } from '../pricing.ts';
+import { densityFn, niceStep, probBelowFn } from '../pricing.ts';
 import type { OptSeriesInfo } from '../types.ts';
 import { decimalsFor, fmtPx } from '../format.ts';
 import type { BracketState } from '../hooks.ts';
@@ -143,7 +143,7 @@ function Ridges({ opt, now }: { opt: OptSeriesInfo[]; now: number }) {
       const line = ys.map((y, k) => `${k ? 'L' : 'M'}${((k / N) * W).toFixed(1)},${(base - (y / peak) * amp).toFixed(1)}`).join('');
       return { key: s.key, line, fill: `${line}L${W},${base}L0,${base}Z`, depth: li };
     });
-    return { paths, far, dec: Math.max(ASSET_BY_SYM[sym]?.dec ?? 0, decimalsFor(niceStep(sd))) };
+    return { paths };
 
   }, [sym, minute, opt.length]);
   if (!layers) return <div className="lx-ridges" />;
@@ -157,10 +157,6 @@ function Ridges({ opt, now }: { opt: OptSeriesInfo[]; now: number }) {
           </g>
         ))}
       </svg>
-      <div className="lx-ridge-label">
-        <Decode key={sym} text={`${sym} · ${layers.paths.length} EXPIRIES · FWD ${fmtPx(layers.far.curve.fwd, layers.dec)}`} step={22} settle={260} />
-        <span className="lx-ridge-cap">market-implied settlement distributions, nearest expiry in front</span>
-      </div>
     </div>
   );
 }
@@ -288,7 +284,7 @@ export function Landing({ b }: { b: BracketState }) {
               S&P 500. The odds come straight from the options market, with no fee on top.
             </p>
             <div className="lx-ctas">
-              <a className="lx-btn primary" href="#trade">Start trading · 10,000 demo USDC</a>
+              <a className="lx-btn primary" href="#trade">Start trading</a>
               <a className="lx-btn ghost" href="#leaderboard">See the leaderboard</a>
             </div>
             <dl className="lx-stats">
