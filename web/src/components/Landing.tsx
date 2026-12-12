@@ -58,35 +58,6 @@ function Decode({ text, delay = 0, step = 45, settle = 380, glyphs = GLYPHS, cla
   );
 }
 
-const INTRO_KEY = 'bracket.intro';
-const INTRO_GLYPHS = '0123456789%$#@&*+=<>[]{}/\\ABCDEFGHKMNPRSTVXZ';
-const introSeen = () => {
-  try { return reduceMotion() || sessionStorage.getItem(INTRO_KEY) === '1'; } catch { return true; }
-};
-
-/**
- * First visit in a session: digits and symbols scramble into the { bracket } wordmark, hold, then the splash fades
- * away into the page.
- */
-function Intro({ onDone }: { onDone: () => void }) {
-  const [phase, setPhase] = useState<'run' | 'out'>('run');
-  const finish = () => {
-    try { sessionStorage.setItem(INTRO_KEY, '1'); } catch {}
-    setTimeout(() => setPhase('out'), 450);
-    setTimeout(onDone, 450 + 700);
-  };
-  return (
-    <div className={`lx-intro${phase === 'out' ? ' out' : ''}`} aria-hidden="true">
-      <div className="lx-intro-mark">
-        <Decode className="lx-intro-brace" text="{" glyphs={INTRO_GLYPHS} delay={120} settle={900} />
-        <Decode className="lx-intro-word" text="bracket" glyphs={INTRO_GLYPHS} delay={260} step={70} settle={700} />
-        <Decode className="lx-intro-brace" text="}" glyphs={INTRO_GLYPHS} delay={260 + 7 * 70} settle={600} onDone={finish} />
-      </div>
-      <div className="lx-intro-tape"><Decode text="RANGES · PRICED OFF LIVE OPTIONS" delay={500} step={18} settle={500} /></div>
-    </div>
-  );
-}
-
 /** Adds `in` once the element scrolls into view, for fade-up reveals. */
 function useReveal<T extends HTMLElement>() {
   const ref = useRef<T>(null);
@@ -254,13 +225,11 @@ function HowItWorks() {
 export function Landing({ b }: { b: BracketState }) {
   const now = b.now;
   const [stage, setStage] = useState(reduceMotion() ? 3 : 0);
-  const [intro, setIntro] = useState(() => !introSeen());
   const open = b.opt.filter(s => s.open);
   const markets = new Set(open.map(s => s.sym)).size;
 
   return (
     <div className="lx">
-      {intro && <Intro onDone={() => setIntro(false)} />}
       <section className="lx-hero">
         <header className="lx-top">
           <Wordmark />
@@ -274,7 +243,7 @@ export function Landing({ b }: { b: BracketState }) {
         </header>
 
         <div className="lx-hero-body">
-          <h1>{intro ? <span className="lx-hold">BET WHERE PRICES SETTLE</span> : <Decode text="BET WHERE PRICES SETTLE" delay={150} onDone={() => setStage(s => Math.max(s, 1))} />}</h1>
+          <h1><Decode text="BET WHERE PRICES SETTLE" delay={250} onDone={() => setStage(s => Math.max(s, 1))} /></h1>
           <p className="lx-sub">
             {stage >= 1 && <Decode text="RANGES PRICED OFF LIVE OPTIONS" step={28} settle={300} onDone={() => setStage(s => Math.max(s, 2))} />}
           </p>

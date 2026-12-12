@@ -634,14 +634,3 @@ table.chain td { padding-top: 5px; padding-bottom: 5px; }
   .lx-ridges { height: 32vh; }
 }
 @media (prefers-reduced-motion: reduce) { .lx-ridge, .lx-fade, .lx-odd, .lx-steps li { animation: none; transition: none; } }
-
-/* Landing intro: symbols decode into the wordmark, then the splash fades into the page */
-.lx-intro { position: fixed; inset: 0; z-index: 100; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px;
-  background: var(--bg); transition: opacity .7s ease, filter .7s ease; }
-.lx-intro.out { opacity: 0; filter: blur(6px); pointer-events: none; }
-.lx-intro-mark { display: flex; align-items: baseline; gap: .18em; font-size: clamp(44px, 9vw, 120px); font-weight: 650; letter-spacing: -.03em; line-height: 1; }
-.lx-intro-brace { color: var(--accent); font-weight: 400; }
-.lx-intro-word { color: var(--fg); }
-.lx-intro-mark .dc-spin { color: color-mix(in srgb, var(--accent) 40%, transparent); }
-.lx-intro-tape { font-size: 11px; font-weight: 600; letter-spacing: .26em; color: var(--muted); }
-.lx-hold { visibility: hidden; }
