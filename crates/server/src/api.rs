@@ -7,7 +7,7 @@ use std::time::Duration;
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{Path, Query, Request, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
@@ -19,6 +19,7 @@ use pricing::types::{AssetInfo, AssetTick, CurvesEvent, MarketsResponse, OptSeri
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio_stream::wrappers::BroadcastStream;
+use tower_http::cors::CorsLayer;
 use tower_http::services::{ServeDir, ServeFile};
 
 use crate::app::{App, Shared, now_ms};
@@ -374,6 +375,20 @@ pub fn router(app: Shared) -> Router {
         .route("/recent", get(recent))
         .route("/leaderboard", get(leaderboard))
         .fallback(not_found);
+    // The app can also be served from another site (alfredz.me/bracket) that calls this API from the browser.
+    // Auth is a bearer token, never cookies, so allowing those origins exposes nothing extra.
+    let origins: Vec<HeaderValue> = app.cfg.cors_origins.iter().filter_map(|o| o.parse().ok()).collect();
+    let api = if origins.is_empty() {
+        api
+    } else {
+        api.layer(
+            CorsLayer::new()
+                .allow_origin(origins)
+                .allow_methods([Method::GET, Method::POST])
+                .allow_headers([header::CONTENT_TYPE, header::AUTHORIZATION])
+                .max_age(Duration::from_secs(3600)),
+        )
+    };
     let r = Router::new().nest("/api", api);
     let r = if app.cfg.prod {
         let dist = PathBuf::from(&app.cfg.dist_dir);

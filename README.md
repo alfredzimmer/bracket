@@ -150,6 +150,14 @@ Two things to know about the free tier:
 Vercel isn't an option as-is: it runs short-lived functions, and this server needs to stay running for its live feeds,
 settlement and hedger, with a database file on disk.
 
+### The copy on alfredz.me/bracket
+
+The frontend is also served as static files from the personal site (GitHub Pages) and calls the Render API across
+origins. `pnpm build:site` builds it with base path `/bracket/` and the API URL baked in, then copies it into
+`../alfredzimmer.github.io/public/bracket`. Commit and push that repo to publish. Override with `API_BASE=…` and
+`SITE_DIR=…`. The API only answers browsers from origins in `CORS_ORIGINS` (default `https://alfredz.me`).
+Rebuild the site copy whenever the frontend or the API's shapes change, since the two deploy separately.
+
 ---
 
 ## Tech stack
@@ -210,6 +218,7 @@ All optional, set as environment variables.
 | `OPT_MAX_DAYS` | `30` | Furthest Derive expiry offered |
 | `OPT_OFF` | unset | `1` turns off Derive/Hypercall (practice markets only, works offline) |
 | `KEEPALIVE_URL` | `RENDER_EXTERNAL_URL` | URL the production server pings every 10 min to stay awake on a free host; `off` disables it |
+| `CORS_ORIGINS` | `https://alfredz.me` | Comma-separated sites whose pages may call the API from the browser; empty for same-origin only |
 | `HYPERCALL_OFF` | unset | `1` stops polling Hypercall (set on the public deploy, since its terms bar redistributing its data) |
 | `SIM_ONLY` | unset | `1` simulates every market instead of using Coinbase |
 | `PROD` / `NODE_ENV=production` | unset | Serve the built site from `DIST_DIR` (default `dist`) |

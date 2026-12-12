@@ -60,6 +60,9 @@ pub struct Config {
     pub keep_alive_ms: i64,
     /// Settlement prices not published this long after expiry refund the series.
     pub opt_void_after_ms: i64,
+    /// Other sites allowed to call the API from a browser (CORS), e.g. the copy of the app at alfredz.me/bracket.
+    /// Comma-separated origins from CORS_ORIGINS; empty means same-origin only.
+    pub cors_origins: Vec<String>,
 }
 
 impl Config {
@@ -95,6 +98,12 @@ impl Config {
             keep_alive_url,
             keep_alive_ms: 10 * 60_000,
             opt_void_after_ms: 24 * 3_600_000,
+            cors_origins: env::var("CORS_ORIGINS")
+                .unwrap_or_else(|_| "https://alfredz.me".into())
+                .split(',')
+                .map(|s| s.trim().trim_end_matches('/').to_string())
+                .filter(|s| !s.is_empty())
+                .collect(),
         }
     }
 

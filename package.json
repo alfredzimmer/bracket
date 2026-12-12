@@ -9,6 +9,7 @@
     "build": "node scripts/build-wasm.mjs && vite build && cargo build --release -p bracket-server",
     "build:web": "node scripts/build-wasm.mjs && vite build",
     "build:wasm": "node scripts/build-wasm.mjs",
+    "build:site": "node scripts/build-site.mjs",
     "gen:types": "node scripts/gen-types.mjs",
     "start": "PROD=1 ./target/release/bracket",
     "test": "cargo test --workspace && tsc --noEmit",

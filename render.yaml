@@ -12,3 +12,6 @@ services:
       # Hypercall's terms bar redistributing its data, so the public site doesn't poll it.
       - key: HYPERCALL_OFF
         value: "1"
+      # The copy of the app on alfredz.me/bracket calls this API from the browser (see scripts/build-site.mjs).
+      - key: CORS_ORIGINS
+        value: https://alfredz.me

@@ -2,6 +2,10 @@ import type { Account, Bet, Candle, CurvesEvent, LeaderRow, MarketsResponse, Sid
 
 const TOKEN_KEY = 'bracket.token';
 
+/** Where the API lives. Empty (same origin) normally; the copy of the app on alfredz.me/bracket sets VITE_API_BASE
+ *  at build time to the backend's URL. */
+const API_BASE = (import.meta.env.VITE_API_BASE ?? '').replace(/\/+$/, '');
+
 let token: string | null = null;
 try { token = localStorage.getItem(TOKEN_KEY); } catch {}
 
@@ -16,13 +20,13 @@ export class ApiError extends Error {
 async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
   let res: Response;
   try {
-    res = await fetch(path, {
+    res = await fetch(API_BASE + path, {
       method,
       headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
   } catch {
-    throw new ApiError(0, "Can't reach the Bracket server. Check that it's running.");
+    throw new ApiError(0, "Can't reach the server yet. On free hosting it may be waking up, which takes about a minute.");
   }
   const data = res.status === 204 ? {} : await res.json().catch(() => ({}));
   if (!res.ok) throw new ApiError(res.status, data.error ?? `Request failed with status ${res.status}.`);
@@ -53,7 +57,7 @@ export const api = {
   desk: () => call<DeskData>('GET', '/api/desk'),
   perp: (sym: string) => call<PerpData>('GET', `/api/perp?sym=${encodeURIComponent(sym)}`),
   rename: (name: string) => call<Account>('POST', '/api/me/name', { name }),
-  streamUrl: () => `/api/stream${token ? `?token=${encodeURIComponent(token)}` : ''}`,
+  streamUrl: () => `${API_BASE}/api/stream${token ? `?token=${encodeURIComponent(token)}` : ''}`,
 
   /** Resume the saved paper account, or open a new one. */
   async session(): Promise<Account> {

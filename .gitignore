@@ -4,3 +4,4 @@ data/*.db*
 .env
 target
 web/src/wasm
+dist-site
