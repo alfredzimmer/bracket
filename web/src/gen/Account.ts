@@ -5,4 +5,8 @@ export type Account = { id: string, name: string,
 /**
  * Email of the Supabase login that owns this account; null while it's anonymous.
  */
-email: string | null, balance: number, open: Array<Bet>, history: Array<Bet>, };
+email: string | null, 
+/**
+ * Logged in with an admin email (ADMIN_EMAILS): can open the Desk.
+ */
+admin: boolean, balance: number, open: Array<Bet>, history: Array<Bet>, };

@@ -68,7 +68,7 @@ export function AccountMenu({ account, onLogout, onError }: {
         <div className="acct-pop" role="dialog" aria-label={account.email ? 'Your login' : 'Log in'}>
           {account.email ? (
             <>
-              <p>Logged in as <b>{account.email}</b>. Your balance and bets are saved to this login, on any device.</p>
+              <p>Logged in as <b>{account.email}</b>{account.admin ? ', an admin' : ''}. Your balance and bets are saved to this login, on any device.</p>
               <button className="ghost" onClick={logout}>Log out</button>
             </>
           ) : !cfg ? (

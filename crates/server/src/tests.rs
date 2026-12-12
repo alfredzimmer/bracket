@@ -284,8 +284,26 @@ async fn http_api() {
     assert_eq!(s, StatusCode::BAD_REQUEST);
     let (s, _) = call(&app, "GET", "/api/nope", None, None).await;
     assert_eq!(s, StatusCode::NOT_FOUND);
+    // The Desk is admin-only: not without a login, not for a regular account, yes for an ADMIN_EMAILS login.
     let (s, _) = call(&app, "GET", "/api/desk", None, None).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    let (s, _) = call(&app, "GET", "/api/desk", Some(&tok), None).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    assert_eq!(sess["account"]["admin"], false);
+    let admin = admin_token(&app).await;
+    let (s, _) = call(&app, "GET", "/api/desk", Some(&admin), None).await;
     assert_eq!(s, StatusCode::OK);
+    let (_, me) = call(&app, "GET", "/api/me", Some(&admin), None).await;
+    assert_eq!(me["admin"], true);
+    // Another email, even one that only differs a little, isn't.
+    let other = engine::login(&app, "auth-other", Some("admin@example.com.evil"), None).await.unwrap();
+    let (s, _) = call(&app, "GET", "/api/desk", Some(&other.token), None).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+}
+
+/// A logged-in account whose email is in the test config's ADMIN_EMAILS (any case).
+async fn admin_token(app: &Shared) -> String {
+    engine::login(app, "auth-admin", Some("Admin@Example.com"), None).await.unwrap().token
 }
 
 /* ---------- options-backed path ---------- */
@@ -353,7 +371,8 @@ async fn options_backed_bet_hedge_and_settle() {
     let (s, curves) = call(&app, "GET", "/api/opt", None, None).await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(curves["series"][0]["key"], key);
-    let (_, desk) = call(&app, "GET", "/api/desk", None, None).await;
+    let admin = admin_token(&app).await;
+    let (_, desk) = call(&app, "GET", "/api/desk", Some(&admin), None).await;
     assert!(!desk["series"][0]["positions"].as_array().unwrap().is_empty());
     assert!(!desk["fills"].as_array().unwrap().is_empty());
 

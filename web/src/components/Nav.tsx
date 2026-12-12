@@ -16,13 +16,14 @@ export function Wordmark({ href = '#', className = '' }: { href?: string; classN
   );
 }
 
-export function TopNav({ active, right }: { active: View; right?: ReactNode }) {
+/** `admin` shows the Desk link; the Desk is only for logins in ADMIN_EMAILS (the server enforces it too). */
+export function TopNav({ active, right, admin = false }: { active: View; right?: ReactNode; admin?: boolean }) {
   return (
     <header className="top">
       <Wordmark />
       <nav className="nav" aria-label="Sections">
         <a className={active === 'trade' ? 'on' : ''} href="#trade">Trade</a>
-        <a className={active === 'desk' ? 'on' : ''} href="#desk" title="The house's book, shadow hedges and hedge-cost research">Desk</a>
+        {admin && <a className={active === 'desk' ? 'on' : ''} href="#desk" title="The house's book, shadow hedges and hedge-cost research">Desk</a>}
         <a className={active === 'surface' ? 'on' : ''} href="#surface" title="The market's settlement distribution for every expiry, in 3D">Surface</a>
       </nav>
       <div className="right">{right}</div>

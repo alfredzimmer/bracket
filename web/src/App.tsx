@@ -32,8 +32,16 @@ export function App() {
     return () => removeEventListener('hashchange', on);
   }, []);
   if (view === 'landing') return <Landing b={b} />;
-  if (view === 'desk') return <Desk />;
-  if (view === 'surface') return <Surface opt={b.opt} />;
+  if (view === 'desk') {
+    if (b.account?.admin) return <Desk />;
+    return (
+      <div className="boot">
+        <Wordmark />
+        <p>{!b.account ? (b.bootError ? `${b.bootError} Retrying…` : 'Loading…') : <>The Desk is for admins only. <a href="#trade">Back to trading</a></>}</p>
+      </div>
+    );
+  }
+  if (view === 'surface') return <Surface opt={b.opt} admin={b.account?.admin} />;
   if (!b.markets || !b.account) {
     return (
       <div className="boot">
@@ -206,8 +214,10 @@ function Terminal({ b, account }: { b: BracketState; account: Account }) {
     <div className="app term">
       <TopNav
         active="trade"
+        admin={account.admin}
         right={<>
           <span className="badge">Paper</span>
+          {account.admin && <span className="badge admin" title="Runs the house: can open the Desk">Admin</span>}
           <span className="who">{account.name}</span>
           <AccountMenu account={account} onLogout={async () => { await b.logout(); toast('Logged out. This browser now has a fresh paper account.'); }} onError={m => toast(m, 'err')} />
           <span className="bal">Balance <b className="num">{usd(account.balance)}</b> USDC</span>

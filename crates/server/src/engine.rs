@@ -94,7 +94,7 @@ pub async fn login(app: &App, auth_id: &str, email: Option<&str>, current: Optio
         .ok_or_else(|| http(500, "Couldn't open your account. Try logging in again."))
 }
 
-pub async fn account_with(c: &mut PgConnection, user_id: &str) -> ApiResult<Account> {
+pub async fn account_with(c: &mut PgConnection, cfg: &crate::config::Config, user_id: &str) -> ApiResult<Account> {
     let u = user_by_id(c, user_id)
         .await?
         .ok_or_else(|| http(401, "Your session has expired. Reload the page to start a new one."))?;
@@ -112,6 +112,7 @@ pub async fn account_with(c: &mut PgConnection, user_id: &str) -> ApiResult<Acco
         id: u.id.clone(),
         name: u.name.clone(),
         email: u.email.clone(),
+        admin: cfg.is_admin(u.email.as_deref()),
         balance: usd(u.balance),
         open: open.iter().map(BetRow::to_bet).collect(),
         history: history.iter().map(BetRow::to_bet).collect(),
@@ -119,7 +120,7 @@ pub async fn account_with(c: &mut PgConnection, user_id: &str) -> ApiResult<Acco
 }
 
 pub async fn account(app: &App, user_id: &str) -> ApiResult<Account> {
-    account_with(&mut *app.db.conn().await?, user_id).await
+    account_with(&mut *app.db.conn().await?, &app.cfg, user_id).await
 }
 
 /// Back to the starting balance. Open bets are voided without refund; the stake stays in the pool.

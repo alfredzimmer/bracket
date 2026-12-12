@@ -26,6 +26,8 @@ pub struct Config {
     /// accounts stay anonymous.
     pub supabase_url: Option<String>,
     pub supabase_anon_key: Option<String>,
+    /// Emails (lowercase) of logins that are admins: they can open the Desk. From ADMIN_EMAILS, comma-separated.
+    pub admin_emails: Vec<String>,
     /// Serve the built site from `dist_dir` (production).
     pub prod: bool,
     pub dist_dir: String,
@@ -74,6 +76,12 @@ pub struct Config {
 }
 
 impl Config {
+    /// Whether a login's email makes it an admin. Supabase only hands out emails it has verified (by the email link
+    /// itself, or the OAuth provider).
+    pub fn is_admin(&self, email: Option<&str>) -> bool {
+        email.is_some_and(|e| self.admin_emails.iter().any(|a| a.eq_ignore_ascii_case(e.trim())))
+    }
+
     pub fn from_env() -> Self {
         let keep_alive_url = match env::var("KEEPALIVE_URL") {
             Ok(v) if v == "off" => None,
@@ -90,6 +98,12 @@ impl Config {
                 .map(|v| v.trim().trim_end_matches('/').to_string())
                 .filter(|v| !v.is_empty()),
             supabase_anon_key: env::var("SUPABASE_ANON_KEY").ok().filter(|v| !v.is_empty()),
+            admin_emails: env::var("ADMIN_EMAILS")
+                .unwrap_or_default()
+                .split(',')
+                .map(|s| s.trim().to_lowercase())
+                .filter(|s| !s.is_empty())
+                .collect(),
             prod: env::var("NODE_ENV").is_ok_and(|v| v == "production") || flag("PROD"),
             dist_dir: env::var("DIST_DIR").unwrap_or_else(|_| "dist".into()),
             sim_only: flag("SIM_ONLY"),
@@ -132,6 +146,7 @@ impl Config {
             db_max_conns: 4,
             supabase_url: None,
             supabase_anon_key: None,
+            admin_emails: vec!["admin@example.com".into()],
             sim_only: true,
             opt_off: true,
             hypercall_off: true,

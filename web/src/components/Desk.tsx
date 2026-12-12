@@ -103,7 +103,7 @@ export function Desk() {
 
   return (
     <div className="app desk">
-      <TopNav active="desk" right={<span className="badge">Shadow only · nothing is sent to Derive</span>} />
+      <TopNav active="desk" admin right={<span className="badge">Shadow only · nothing is sent to Derive</span>} />
       {err && <div className="banner">{err}</div>}
       {!d ? <p className="empty">Loading the desk…</p> : (
         <>

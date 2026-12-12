@@ -191,7 +191,7 @@ function draw(cv: HTMLCanvasElement, m: Model, scale: Scale, yaw: number, pitch:
   g.fillText('Settlement price ($)', mid.x, mid.y + 30);
 }
 
-export function Surface({ opt }: { opt: OptSeriesInfo[] }) {
+export function Surface({ opt, admin = false }: { opt: OptSeriesInfo[]; admin?: boolean }) {
   const [sym, setSym] = useState('BTC');
   const [scale, setScale] = useState<Scale>('shape');
   const [view, setView] = useState({ yaw: 0.55, pitch: 0.5 });
@@ -229,7 +229,7 @@ export function Surface({ opt }: { opt: OptSeriesInfo[] }) {
 
   return (
     <div className="app surface">
-      <TopNav active="surface" />
+      <TopNav active="surface" admin={admin} />
       <section className="sf-wrap">
         <div className="panel-h">
           <span><b>{sym} settlement surface</b> · every listed Derive expiry, out to {model ? Math.round(model.slices.at(-1)!.days) : '—'} days</span>

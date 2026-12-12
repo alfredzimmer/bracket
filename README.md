@@ -35,7 +35,7 @@ Open http://localhost:5173.
 | --- | --- | --- |
 | Landing | `/` | Pick an asset, drag a range on its live distribution, and see the payout |
 | Trade | `/#trade` | The trading terminal |
-| Desk | `/#desk` | Behind the scenes: the house's book, its hedges, and hedging costs |
+| Desk | `/#desk` | Behind the scenes: the house's book, its hedges, and hedging costs. Admins only (`ADMIN_EMAILS`) |
 
 To run a production build on one port (:8787):
 
@@ -268,6 +268,7 @@ All optional, set as environment variables.
 | `DATABASE_URL` | `postgres://localhost/bracket` | Postgres connection string. In production, Supabase's Session pooler URL |
 | `DB_MAX_CONNS` | `5` | Database connection pool size |
 | `SUPABASE_URL` / `SUPABASE_ANON_KEY` | unset | Supabase project URL and anon key. Both set: logins are on |
+| `ADMIN_EMAILS` | unset | Comma-separated emails of logins that are admins. Only admins see and can open the Desk |
 | `TEST_DATABASE_URL` | `postgres://localhost/bracket_test` | Database the tests use (each run gets fresh schemas) |
 | `START_BALANCE` | `10000` | Demo USDC for new accounts |
 | `POOL_START` | `2000000` | House pool seeded on first run |
@@ -303,7 +304,7 @@ Logged-in routes take `Authorization: Bearer <token>` (from `POST /api/session`)
 | `GET /api/stream?token=…` | SSE events: `prices`, `curves`, `account` |
 | `GET /api/recent` | Latest 24 bets from everyone |
 | `GET /api/leaderboard` | Top 25 by equity |
-| `GET /api/desk` | Hedge costs, books, shadow positions and fills, settled results |
+| `GET /api/desk` | Hedge costs, books, shadow positions and fills, settled results. Admins only: 401 without a login, 403 for others |
 
 ---
 

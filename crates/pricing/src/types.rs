@@ -117,6 +117,8 @@ pub struct Account {
     pub name: String,
     /// Email of the Supabase login that owns this account; null while it's anonymous.
     pub email: Option<String>,
+    /// Logged in with an admin email (ADMIN_EMAILS): can open the Desk.
+    pub admin: bool,
     pub balance: f64,
     pub open: Vec<Bet>,
     pub history: Vec<Bet>,

@@ -24,3 +24,6 @@ services:
         sync: false
       - key: SUPABASE_ANON_KEY
         sync: false
+      # Comma-separated emails of logins that may open the Desk. Kept out of this public file.
+      - key: ADMIN_EMAILS
+        sync: false

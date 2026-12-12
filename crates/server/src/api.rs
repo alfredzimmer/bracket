@@ -225,7 +225,12 @@ async fn perp(State(app): State<Shared>, Query(q): Query<PerpQ>) -> ApiResult<Re
     crate::perp::snapshot(&app, a).await.map(ok).map_err(|e| http(502, format!("Hyperliquid data unavailable: {e}")))
 }
 
-async fn desk_h(State(app): State<Shared>) -> ApiResult<Response> {
+/// The Desk shows the house's whole book and hedges, so only admins (ADMIN_EMAILS) get it.
+async fn desk_h(State(app): State<Shared>, h: HeaderMap) -> ApiResult<Response> {
+    let u = require_user(&app, &h).await?;
+    if !app.cfg.is_admin(u.email.as_deref()) {
+        return Err(http(403, "The Desk is for admins only."));
+    }
     Ok(ok(desk(&app).await?))
 }
 
