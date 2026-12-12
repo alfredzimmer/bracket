@@ -11,6 +11,8 @@ import { Desk } from './components/Desk.tsx';
 import { Landing, PENDING_KEY, type PendingRange } from './components/Landing.tsx';
 import { TopNav, type View, Wordmark, viewFromHash } from './components/Nav.tsx';
 import { Surface } from './components/Surface.tsx';
+import { Leaderboard } from './components/Leaderboard.tsx';
+import { MarketPicker, useFavorites } from './components/MarketPicker.tsx';
 import { Ladder, modelRows, rangeRows } from './components/Ladder.tsx';
 import { Positions, seriesLabel } from './components/Positions.tsx';
 import { Ticket, type TicketQuote } from './components/Ticket.tsx';
@@ -42,6 +44,7 @@ export function App() {
     );
   }
   if (view === 'surface') return <Surface opt={b.opt} admin={b.account?.admin} />;
+  if (view === 'leaderboard') return <Leaderboard b={b} />;
   if (!b.markets || !b.account) {
     return (
       <div className="boot">
@@ -103,6 +106,8 @@ function Terminal({ b, account }: { b: BracketState; account: Account }) {
   const [showPractice, setShowPractice] = useState(false);
   const [column, setColumn] = useState<'ladder' | 'book'>('ladder');
   const [view, setView] = useState<ChartView>(LIVE_VIEW);
+  const [favs, toggleFav] = useFavorites();
+  const optSyms = new Set(b.opt.map(s => s.sym));
   const toastId = useRef(0);
 
   const asset = b.assets.find(a => a.sym === sym)!;
@@ -227,8 +232,8 @@ function Terminal({ b, account }: { b: BracketState; account: Account }) {
 
       {b.offline && <div className="banner">Live prices disconnected. Reconnecting… Betting is paused until prices resume.</div>}
 
-      <nav className="assets" aria-label="Markets">
-        {b.assets.map(a => (
+      <nav className="assets" aria-label="Favorite markets">
+        {b.assets.filter(a => favs.includes(a.sym) || a.sym === sym).map(a => (
           <button key={a.sym} className={`asset${a.sym === sym ? ' on' : ''}`} onClick={() => pickSym(a.sym)}>
             <b>{a.sym}</b>
             <span className="num">{a.price > 0 ? fmtPx(a.price, a.dec) : '—'}</span>
@@ -239,7 +244,7 @@ function Terminal({ b, account }: { b: BracketState; account: Account }) {
 
       <section className="mkt">
         <div className="sym">
-          <b>{asset.sym}</b>
+          <MarketPicker assets={b.assets} sym={sym} onPick={pickSym} optSyms={optSyms} favs={favs} onFav={toggleFav} />
           <span className="px num">{fmtPx(asset.price, asset.dec)}</span>
           <span className={`chg num ${asset.chg24h >= 0 ? 'up' : 'down'}`}>{signedPct(asset.chg24h)}</span>
         </div>

@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useRef, useState } from 'react';
+import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { type DeskData, type DeskSeries, type TraderFlow, api } from '../api.ts';
 import { compactUsd, dur, fmtPx, fmtWhen, usd } from '../format.ts';
 import { niceStep } from '../pricing.ts';
@@ -199,6 +199,47 @@ function SeriesCard({ s, now }: { s: DeskSeries; now: number }) {
   );
 }
 
+const OPEN_KEY = 'bracket.desk.open';
+
+/** One market's slice of the house book: totals across its expiries, expanding to an expiry card each. */
+function MarketRow({ sym, series, now, open, onToggle }: { sym: string; series: DeskSeries[]; now: number; open: boolean; onToggle: () => void }) {
+  const active = series.filter(s => s.bets > 0 || s.positions.length > 0);
+  const sum = (f: (s: DeskSeries) => number) => series.reduce((a, s) => a + f(s), 0);
+  const pnl = sum(s => s.pnl);
+  const worst = sum(s => Math.max(0, s.worstHedged));
+  const over = series.filter(s => s.worstHedged > s.limit).length;
+  const venues = [...new Set(series.map(s => VENUE[s.venue] ?? s.venue))].join(', ');
+  return (
+    <div className={`mk${open ? ' open' : ''}`}>
+      <button className="mk-row" onClick={onToggle} aria-expanded={open} disabled={active.length === 0}>
+        <svg className="mk-chev" width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M3.5 2 6.5 5 3.5 8" fill="none" stroke="currentColor" strokeWidth="1.5" /></svg>
+        <span className="mk-sym"><b>{sym}</b><span className="muted">{venues} options</span></span>
+        <span className="mk-cell"><span className="k">Expiries</span><span className="num">{active.length} <span className="muted">/ {series.length}</span></span></span>
+        <span className="mk-cell"><span className="k">Open bets</span><span className="num">{sum(s => s.bets)}</span></span>
+        <span className="mk-cell"><span className="k">Staked</span><span className="num">{money(sum(s => s.stakes))}</span></span>
+        <span className="mk-cell"><span className="k">House P&L now</span><span className={`num ${pnl >= 0 ? 'up' : 'down'}`}>{money(pnl)}</span></span>
+        <span className="mk-cell"><span className="k">Worst case</span><span className={`num ${over ? 'down' : ''}`}>{worst > 0 ? `−${money(worst)}` : '$0.00'}</span></span>
+        <span className="mk-cell"><span className="k">Over limit</span>{over ? <span className="pill st-lost">{over}</span> : <span className="muted num">0</span>}</span>
+        <span className="mk-cell"><span className="k">Hedging cost</span><span className="num">{money(sum(s => s.fees + s.slippage))}</span></span>
+      </button>
+      {open && active.length > 0 && (
+        <div className="dk-cards">{active.map(s => <SeriesCard key={`${s.sym}:${s.expiry}`} s={s} now={now} />)}</div>
+      )}
+    </div>
+  );
+}
+
+/** Which markets are expanded, remembered in this browser. */
+function useOpenMarkets(): [Set<string>, (sym: string) => void, (syms: string[]) => void] {
+  const [open, setOpen] = useState<Set<string>>(() => {
+    try { return new Set(JSON.parse(localStorage.getItem(OPEN_KEY) ?? '[]')); } catch { return new Set(); }
+  });
+  const save = (s: Set<string>) => { try { localStorage.setItem(OPEN_KEY, JSON.stringify([...s])); } catch {} return s; };
+  const toggle = (sym: string) => setOpen(o => { const n = new Set(o); n.has(sym) ? n.delete(sym) : n.add(sym); return save(n); });
+  const setAll = (syms: string[]) => setOpen(save(new Set(syms)));
+  return [open, toggle, setAll];
+}
+
 /** What each simulated trading style does (see crates/server/src/bots.rs). */
 const STYLE_INFO: Record<string, string> = {
   human: 'People using the app',
@@ -291,7 +332,13 @@ export function Desk() {
   }, []);
 
   const now = d?.t ?? Date.now();
-  const active = d?.series.filter(s => s.bets > 0 || s.positions.length > 0) ?? [];
+  const [openMk, toggleMk, setOpenMk] = useOpenMarkets();
+  const markets = useMemo(() => {
+    const m = new Map<string, DeskSeries[]>();
+    for (const s of d?.series ?? []) m.set(s.sym, [...(m.get(s.sym) ?? []), s]);
+    return [...m.entries()];
+  }, [d]);
+  const withBets = markets.filter(([, ss]) => ss.some(s => s.bets > 0 || s.positions.length > 0)).map(([sym]) => sym);
   const spreads = d?.spreads.filter(r => venue === 'all' || r.venue === venue) ?? [];
 
   return (
@@ -319,9 +366,15 @@ export function Desk() {
               <li><b>Hedge</b><span>Past the {compactUsd(d.riskLimit)} worst-case limit, trade only the fraction that saves more than its spread and fees. Otherwise carry the risk.</span></li>
             </ol>
             <p className="dk-foot">Fills are simulated against live quotes. Nothing is sent to the venue.</p>
-            {active.length === 0
-              ? <p className="empty">No open options-backed bets. Place some on an Options expiry and the book shows up here.</p>
-              : <div className="dk-cards">{active.map(s => <SeriesCard key={`${s.sym}:${s.expiry}`} s={s} now={now} />)}</div>}
+            <div className="mk-bar">
+              <b>By market</b>
+              <span className="muted">{markets.length} markets · click one to see its expiries</span>
+              <button className="ghost" onClick={() => setOpenMk(withBets)}>Expand all</button>
+              <button className="ghost" onClick={() => setOpenMk([])}>Collapse all</button>
+            </div>
+            {markets.length === 0
+              ? <p className="empty">No options-backed markets are live right now.</p>
+              : <div className="mk-list">{markets.map(([sym, ss]) => <MarketRow key={sym} sym={sym} series={ss} now={now} open={openMk.has(sym)} onToggle={() => toggleMk(sym)} />)}</div>}
           </section>
 
           <section className="dk-sec">

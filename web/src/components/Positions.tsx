@@ -2,7 +2,7 @@ import { type ReactNode, useEffect, useState } from 'react';
 import { ASSET_BY_SYM, SERIES } from '../pricing.ts';
 import { inFraction, optMarkValue, parseOptSeries, rangeFair, rangeMarkValue, rangeShape, rangeValue } from '../pricing.ts';
 import { markValue, sigma, winProb } from '../pricing.ts';
-import type { Account, AssetInfo, Bet, LeaderRow, OptSeriesInfo } from '../types.ts';
+import type { Account, AssetInfo, Bet, OptSeriesInfo } from '../types.ts';
 import { type RecentBet, api } from '../api.ts';
 import { decimalsFor, dur, fmtPx, fmtWhen, pct, usd } from '../format.ts';
 
@@ -57,47 +57,11 @@ function Tape({ tick }: { tick: number }) {
   );
 }
 
-/** "You appear as <name> · Rename" above the leaderboard. */
-function Rename({ name, onRename }: { name: string; onRename: (name: string) => Promise<void> }) {
-  const [editing, setEditing] = useState(false);
-  const [text, setText] = useState(name);
-  const [err, setErr] = useState('');
-  useEffect(() => { if (!editing) setText(name); }, [name, editing]);
-  const save = async () => {
-    try { await onRename(text.trim()); setEditing(false); setErr(''); } catch (e) { setErr((e as Error).message); }
-  };
-  return (
-    <div className="lb-me">
-      {editing ? (
-        <form className="rename" onSubmit={e => { e.preventDefault(); save(); }}>
-          <input value={text} maxLength={20} autoFocus onChange={e => setText(e.target.value)} aria-label="Trader name" />
-          <button type="submit">Save</button>
-          <button type="button" className="ghost" onClick={() => { setEditing(false); setErr(''); }}>Cancel</button>
-        </form>
-      ) : (
-        <span className="muted">You appear as <b>{name}</b> <button className="link" onClick={() => setEditing(true)}>Rename</button></span>
-      )}
-      {err && <span className="err">{err}</span>}
-    </div>
-  );
-}
-
 export function Positions({ account, assets, opt, now, onAccount, onError, extraTabs }: Props) {
   const [tab, setTab] = useState<Tab>('open');
-  const [leaders, setLeaders] = useState<LeaderRow[] | null>(null);
   const [closing, setClosing] = useState<number | null>(null);
 
-  const rename = async (name: string) => { onAccount(await api.rename(name), `You're now ${name} on the leaderboard.`); };
   const priceOf = (sym: string) => assets.find(a => a.sym === sym);
-
-  useEffect(() => {
-    if (tab !== 'leaders') return;
-    let alive = true;
-    const load = () => api.leaderboard().then(r => { if (alive) setLeaders(r); }).catch(() => {});
-    load();
-    const i = setInterval(load, 10_000);
-    return () => { alive = false; clearInterval(i); };
-  }, [tab]);
 
   const mark = (b: Bet): { p: number; value: number; state: MarkState; live: boolean } => {
     if (b.kind === 'opt') {
@@ -144,7 +108,6 @@ export function Positions({ account, assets, opt, now, onAccount, onError, extra
       <div className="tabs" role="tablist">
         <button role="tab" aria-selected={tab === 'open'} className={tab === 'open' ? 'on' : ''} onClick={() => setTab('open')}>Open bets ({account.open.length})</button>
         <button role="tab" aria-selected={tab === 'history'} className={tab === 'history' ? 'on' : ''} onClick={() => setTab('history')}>History</button>
-        <button role="tab" aria-selected={tab === 'leaders'} className={tab === 'leaders' ? 'on' : ''} onClick={() => setTab('leaders')}>Leaderboard</button>
         {extraTabs?.map(t => (
           <button key={t.key} role="tab" aria-selected={tab === t.key} className={tab === t.key ? 'on' : ''} onClick={() => setTab(t.key)}>{t.label}</button>
         ))}
@@ -221,27 +184,6 @@ export function Positions({ account, assets, opt, now, onAccount, onError, extra
               </table>
         )}
 
-        {tab === 'leaders' && <Rename name={account.name} onRename={rename} />}
-        {tab === 'leaders' && (
-          !leaders ? <p className="empty">Loading leaderboard…</p>
-          : leaders.length === 0 ? <p className="empty">Nobody has placed a bet yet. Yours could be the first row.</p>
-          : <table className="narrow">
-              <thead><tr>
-                <th>#</th><th>Trader</th><th className="r">Equity</th><th className="r">PnL</th><th className="r">Open bets</th>
-              </tr></thead>
-              <tbody>
-                {leaders.map((r, i) => (
-                  <tr key={r.name} className={`${r.you ? 'you' : ''}${i < 3 ? ` podium p${i + 1}` : ''}`}>
-                    <td className="num rank">{i + 1}</td>
-                    <td>{r.name}{r.you && <span className="pill in">you</span>}</td>
-                    <td className="r num">{usd(r.equity)}</td>
-                    <td className={`r num ${r.pnl >= 0 ? 'up' : 'down'}`}>{r.pnl >= 0 ? '+' : '−'}{usd(Math.abs(r.pnl))}</td>
-                    <td className="r num">{r.openBets}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-        )}
       </div>
     </section>
   );

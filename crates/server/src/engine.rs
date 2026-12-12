@@ -641,6 +641,8 @@ pub async fn settle_due(app: &Shared, now: i64) -> DbResult<()> {
 
 /* ---------- leaderboard ---------- */
 
+const LEADERS: usize = 50;
+
 pub async fn leaderboard(app: &App, you: Option<&str>) -> ApiResult<Vec<LeaderRow>> {
     let now = now_ms();
     let open: Vec<BetRow> = sqlx::query_as(&bets_sql("status = 'open'")).fetch_all(&app.db.pool).await?;
@@ -650,21 +652,43 @@ pub async fn leaderboard(app: &App, you: Option<&str>) -> ApiResult<Vec<LeaderRo
         e.0 += b.payout as f64 * live_win_prob(app, b, now);
         e.1 += 1;
     }
-    let users: Vec<(String, String, i64)> = sqlx::query_as(
-        "SELECT u.id, u.name, u.balance FROM users u WHERE EXISTS (SELECT 1 FROM bets b WHERE b.user_id = u.id)",
+    type Row = (String, String, i64, i64, i64, i64, i64);
+    let users: Vec<Row> = sqlx::query_as(
+        "SELECT u.id, u.name, u.balance, COUNT(*),
+           COUNT(*) FILTER (WHERE b.status = 'won'),
+           COUNT(*) FILTER (WHERE b.status IN ('won', 'lost', 'partial')),
+           COALESCE(SUM(b.stake), 0)::BIGINT
+         FROM users u JOIN bets b ON b.user_id = u.id GROUP BY u.id",
     )
     .fetch_all(&app.db.pool)
     .await?;
     let mut rows: Vec<LeaderRow> = users
         .into_iter()
-        .map(|(id, name, balance)| {
+        .map(|(id, name, balance, bets, wins, settled, volume)| {
             let (v, n) = open_value.get(id.as_str()).copied().unwrap_or_default();
             let equity = (balance as f64 + v) / 100.0;
-            LeaderRow { name, equity, pnl: equity - app.cfg.start_balance, open_bets: n, you: you == Some(id.as_str()) }
+            LeaderRow {
+                rank: 0,
+                name,
+                equity,
+                pnl: equity - app.cfg.start_balance,
+                open_bets: n,
+                bets: bets as u32,
+                wins: wins as u32,
+                settled: settled as u32,
+                volume: usd(volume),
+                you: you == Some(id.as_str()),
+            }
         })
         .collect();
     rows.sort_by(|a, b| b.equity.total_cmp(&a.equity));
-    rows.truncate(25);
+    for (i, r) in rows.iter_mut().enumerate() {
+        r.rank = i as u32 + 1;
+    }
+    // The top 50, plus your own row wherever you are.
+    let mine = rows.iter().position(|r| r.you).filter(|&i| i >= LEADERS).map(|i| rows[i].clone());
+    rows.truncate(LEADERS);
+    rows.extend(mine);
     Ok(rows)
 }
 

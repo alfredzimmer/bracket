@@ -187,10 +187,19 @@ pub struct PricesEvent {
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct LeaderRow {
+    /// 1-based place by equity.
+    pub rank: u32,
     pub name: String,
+    /// Balance plus open bets at fair value.
     pub equity: f64,
     pub pnl: f64,
     pub open_bets: u32,
+    /// Every bet ever placed, and how many of the settled ones paid out in full.
+    pub bets: u32,
+    pub wins: u32,
+    pub settled: u32,
+    /// Total staked, all time.
+    pub volume: f64,
     pub you: bool,
 }
 
