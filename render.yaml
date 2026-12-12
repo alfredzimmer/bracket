@@ -15,3 +15,12 @@ services:
       # The copy of the app on alfredz.me/bracket calls this API from the browser (see scripts/build-site.mjs).
       - key: CORS_ORIGINS
         value: https://alfredz.me
+      # Supabase Postgres: the Session pooler connection string (Project → Connect → Session pooler), which works
+      # over IPv4. Set these in the Render dashboard; they're not stored in this file.
+      - key: DATABASE_URL
+        sync: false
+      # Logins (Supabase Auth): the project URL and its anon / publishable key.
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_ANON_KEY
+        sync: false

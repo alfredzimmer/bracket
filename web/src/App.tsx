@@ -4,7 +4,9 @@ import { densityFn, inRangeOfStrikes, probBelowFn, rangeFair, rangeQuote } from 
 import { ladderStep, quote, sigma } from './pricing.ts';
 import type { Account, OptSeriesInfo, Side } from './types.ts';
 import { api } from './api.ts';
-import { Chart } from './components/Chart.tsx';
+import { authCallback } from './auth.ts';
+import { AccountMenu } from './components/Account.tsx';
+import { Chart, type ChartView, LIVE_VIEW, chartWindow } from './components/Chart.tsx';
 import { Desk } from './components/Desk.tsx';
 import { Landing, PENDING_KEY, type PendingRange } from './components/Landing.tsx';
 import { TopNav, type View, Wordmark, viewFromHash } from './components/Nav.tsx';
@@ -49,6 +51,12 @@ function defaultSeries(opt: OptSeriesInfo[], sym: string, now: number): string {
   return (mine.find(s => s.expiry - now > 12 * H) ?? mine[0])?.key ?? '1d';
 }
 
+/** Candle sizes the server keeps (seconds). */
+const GRANS = [60, 300, 900, 3600, 21600];
+
+/** Coarsest candle count the chart draws before stepping up a size, so zooming out over months stays light. */
+const MAX_CANDLES = 1200;
+
 /** Chart candle size for an options-backed expiry, matched to how far away it is. */
 function granFor(msLeft: number): number {
   return msLeft < 6 * H ? 60 : msLeft < 24 * H ? 300 : msLeft < 4 * 24 * H ? 900 : msLeft < 14 * 24 * H ? 3600 : 21600;
@@ -86,6 +94,7 @@ function Terminal({ b, account }: { b: BracketState; account: Account }) {
   const [confirmReset, setConfirmReset] = useState(false);
   const [showPractice, setShowPractice] = useState(false);
   const [column, setColumn] = useState<'ladder' | 'book'>('ladder');
+  const [view, setView] = useState<ChartView>(LIVE_VIEW);
   const toastId = useRef(0);
 
   const asset = b.assets.find(a => a.sym === sym)!;
@@ -103,12 +112,15 @@ function Terminal({ b, account }: { b: BracketState; account: Account }) {
   const expiresAt = optS ? optS.expiry : nextExpiry(practice?.key ?? '1d', now);
   const msLeft = expiresAt - now;
   const vol = curve ? curve.atmIv : asset.vol;
-  const gran = practice ? practice.gran : granFor(msLeft);
+  const baseGran = practice ? practice.gran : granFor(msLeft);
+  // Zoomed out over history, step up to bigger candles so the chart never draws more than MAX_CANDLES.
+  const win = chartWindow(now, expiresAt, baseGran, view);
+  const gran = GRANS.find(g => g >= baseGran && (win.t1 - win.t0) / (g * 1000) <= MAX_CANDLES) ?? GRANS.at(-1)!;
   const center = curve ? curve.fwd : asset.price;
   const step = center > 0 ? ladderStep(center, vol, msLeft) : 1;
   const tick = step / 10;
   const rdec = Math.max(asset.dec, decimalsFor(tick));
-  const candles = useCandles(sym, gran, asset.price, now);
+  const candles = useCandles(sym, gran, asset.price, now, win.t0, Math.min(win.t1, now));
   const { perp, err: perpErr } = usePerp(sym);
 
   const toast = useCallback((msg: string, kind: Toast['kind'] = 'ok') => {
@@ -128,7 +140,12 @@ function Terminal({ b, account }: { b: BracketState; account: Account }) {
   const setSnapped = (l: number, h: number) => setRange(snap(l, h));
 
   // Start each market with a range around the price: three ladder rows, price in the middle one.
-  useEffect(() => setRange(null), [sym, seriesKey]);
+  useEffect(() => { setRange(null); setView(LIVE_VIEW); }, [sym, seriesKey]);
+
+  // A login redirect that failed (expired link, cancelled at the provider) says why once.
+  useEffect(() => {
+    if (authCallback.error) { toast(authCallback.error, 'err'); authCallback.error = undefined; }
+  }, [toast]);
   useEffect(() => {
     if (range || !(center > 0)) return;
     if (pending && !pendingUsed.current && pending.sym === sym && pending.series === seriesKey) {
@@ -192,6 +209,7 @@ function Terminal({ b, account }: { b: BracketState; account: Account }) {
         right={<>
           <span className="badge">Paper</span>
           <span className="who">{account.name}</span>
+          <AccountMenu account={account} onLogout={async () => { await b.logout(); toast('Logged out. This browser now has a fresh paper account.'); }} onError={m => toast(m, 'err')} />
           <span className="bal">Balance <b className="num">{usd(account.balance)}</b> USDC</span>
           <button className={`ghost${confirmReset ? ' warn' : ''}`} onClick={reset}>{confirmReset ? 'Click again to reset' : 'Reset'}</button>
         </>}
@@ -258,17 +276,21 @@ function Terminal({ b, account }: { b: BracketState; account: Account }) {
               <span><i className="sw cone" />1σ / 2σ cone</span>
               <span title={curve ? `Implied by ${venue}'s option prices` : 'From the pricing model'}><i className="sw dist" />Where it settles</span>
             </div>
+            {(view.back > 0 || view.zoom !== 1) && (
+              <button className="ghost live-btn" onClick={() => setView(LIVE_VIEW)} title="Reset the chart to the default window ending at settlement">Back to now</button>
+            )}
           </div>
           {range && (
             <Chart
-              candles={candles} gran={gran} spot={asset.price} vol={vol} now={now} expiresAt={expiresAt}
+              candles={candles} gran={gran} baseGran={baseGran} view={view} onView={setView}
+              spot={asset.price} vol={vol} now={now} expiresAt={expiresAt}
               lo={lo} hi={hi} side={side} rdec={rdec} tick={tick} label={chartLabel}
               onRange={setSnapped}
               densityAt={curve ? densityFn(curve) : undefined}
               probBelowAt={curve ? probBelowFn(curve) : undefined}
             />
           )}
-          <div className="hint">Drag up or down on the chart to draw a range. Drag its edges to adjust.</div>
+          <div className="hint">Drag up or down on the chart to draw a range. Drag its edges to adjust. Scroll to zoom out over price history, and scroll sideways (or Shift + scroll) to pan.</div>
         </section>
 
         {column === 'book' ? (

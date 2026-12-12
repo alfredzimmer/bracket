@@ -27,10 +27,11 @@ use crate::db::{UserRow, usd, user_by_token};
 use crate::engine::{self, account, close_bet, create_user, parse_place, place_bet, pool_info, reset_account};
 use crate::error::{ApiResult, http};
 use crate::feed::GRANS;
-use crate::options::book::book_for;
+use crate::options::book::{AllInputs, build_book};
 use crate::options::chains::live_series;
 use crate::options::exec::{InstType, quote_at};
 use crate::options::research::spread_summary;
+use crate::{auth, history};
 
 type J = axum::Json<Value>;
 
@@ -61,20 +62,22 @@ fn bearer(h: &HeaderMap) -> Option<&str> {
     scheme.eq_ignore_ascii_case("bearer").then(|| tok.trim())
 }
 
-fn user_from(app: &App, token: Option<&str>) -> ApiResult<Option<UserRow>> {
+async fn user_from(app: &App, token: Option<&str>) -> ApiResult<Option<UserRow>> {
     Ok(match token.filter(|t| !t.is_empty()) {
-        Some(t) => user_by_token(&app.db.lock(), t)?,
+        Some(t) => user_by_token(&mut *app.db.conn().await?, t).await?,
         None => None,
     })
 }
 
-fn require_user(app: &App, h: &HeaderMap) -> ApiResult<UserRow> {
-    user_from(app, bearer(h))?.ok_or_else(|| http(401, "Your session has expired. Reload the page to start a new one."))
+async fn require_user(app: &App, h: &HeaderMap) -> ApiResult<UserRow> {
+    user_from(app, bearer(h))
+        .await?
+        .ok_or_else(|| http(401, "Your session has expired. Reload the page to start a new one."))
 }
 
 /* ---------- snapshots ---------- */
 
-pub fn snapshot(app: &App) -> ApiResult<PricesEvent> {
+pub async fn snapshot(app: &App) -> ApiResult<PricesEvent> {
     let now = now_ms();
     let assets = app
         .markets
@@ -86,15 +89,17 @@ pub fn snapshot(app: &App) -> ApiResult<PricesEvent> {
             )
         })
         .collect();
-    Ok(PricesEvent { t: now, assets, pool: pool_info(&app.db.lock())? })
+    Ok(PricesEvent { t: now, assets, pool: pool_info(&mut *app.db.conn().await?).await? })
 }
 
-pub fn curves_snapshot(app: &App) -> ApiResult<CurvesEvent> {
+pub async fn curves_snapshot(app: &App) -> ApiResult<CurvesEvent> {
     let now = now_ms();
-    let c = app.db.lock();
+    let series = live_series(app, now);
+    let inputs = if series.is_empty() { None } else { Some(AllInputs::load(&mut *app.db.conn().await?).await?) };
     let mut out = Vec::new();
-    for s in live_series(app, now) {
-        let book = book_for(&c, app.cfg.risk_limit, s.venue, &s.sym, s.expiry, &s.curve)?.book;
+    for s in series {
+        let inp = inputs.as_ref().map(|i| i.get(s.venue, &s.sym, s.expiry)).unwrap_or_default();
+        let book = build_book(app.cfg.risk_limit, &s.curve, inp).book;
         out.push(OptSeriesInfo {
             key: opt_series_key(s.expiry),
             sym: s.sym,
@@ -109,12 +114,13 @@ pub fn curves_snapshot(app: &App) -> ApiResult<CurvesEvent> {
 }
 
 /// Everything the Desk page shows: spread stats, and the book and shadow hedger per series.
-fn desk(app: &App) -> ApiResult<Value> {
+async fn desk(app: &App) -> ApiResult<Value> {
     let now = now_ms();
-    let c = app.db.lock();
+    let mut c = app.db.conn().await?;
+    let inputs = AllInputs::load(&mut c).await?;
     let mut series = Vec::new();
     for s in live_series(app, now) {
-        let d = book_for(&c, app.cfg.risk_limit, s.venue, &s.sym, s.expiry, &s.curve)?;
+        let d = build_book(app.cfg.risk_limit, &s.curve, inputs.get(s.venue, &s.sym, s.expiry));
         let liab_value = d.bets.iter().fold(0.0, |a, b| {
             let v = if b.wl <= 0.0 {
                 range_fair(&s.curve, b.side, b.lo, b.hi)
@@ -148,33 +154,26 @@ fn desk(app: &App) -> ApiResult<Value> {
             "positions": positions,
         }));
     }
-    let fills: Vec<Value> = c
-        .prepare_cached("SELECT id, t, venue, sym, expiry, instrument, qty, price, mark, fee, note FROM shadow_fills ORDER BY id DESC LIMIT 60")?
-        .query_map([], |r| {
-            Ok(json!({
-                "id": r.get::<_, i64>(0)?, "t": r.get::<_, i64>(1)?, "venue": r.get::<_, String>(2)?, "sym": r.get::<_, String>(3)?,
-                "expiry": r.get::<_, i64>(4)?, "instrument": r.get::<_, String>(5)?, "qty": r.get::<_, f64>(6)?,
-                "price": r.get::<_, f64>(7)?, "mark": r.get::<_, f64>(8)?, "fee": r.get::<_, f64>(9)?, "note": r.get::<_, String>(10)?,
-            }))
-        })?
-        .collect::<Result<_, _>>()?;
-    let results: Vec<Value> = c
-        .prepare_cached(
-            "SELECT venue, sym, expiry, settle_price, bets, stakes, paid_out, hedge_payoff, hedge_cost, hedge_fees, t FROM shadow_results ORDER BY expiry DESC LIMIT 50",
-        )?
-        .query_map([], |r| {
-            Ok(json!({
-                "venue": r.get::<_, String>(0)?, "sym": r.get::<_, String>(1)?, "expiry": r.get::<_, i64>(2)?,
-                "settle_price": r.get::<_, f64>(3)?, "bets": r.get::<_, i64>(4)?, "stakes": r.get::<_, f64>(5)?,
-                "paid_out": r.get::<_, f64>(6)?, "hedge_payoff": r.get::<_, f64>(7)?, "hedge_cost": r.get::<_, f64>(8)?,
-                "hedge_fees": r.get::<_, f64>(9)?, "t": r.get::<_, i64>(10)?,
-            }))
-        })?
-        .collect::<Result<_, _>>()?;
+    // json_build_object keeps the column → key mapping in one place.
+    let fills: Vec<Value> = sqlx::query_scalar(
+        "SELECT json_build_object('id', id, 't', t, 'venue', venue, 'sym', sym, 'expiry', expiry, 'instrument', instrument,
+           'qty', qty, 'price', price, 'mark', mark, 'fee', fee, 'note', note)
+         FROM shadow_fills ORDER BY id DESC LIMIT 60",
+    )
+    .fetch_all(&mut *c)
+    .await?;
+    let results: Vec<Value> = sqlx::query_scalar(
+        "SELECT json_build_object('venue', venue, 'sym', sym, 'expiry', expiry, 'settle_price', settle_price, 'bets', bets,
+           'stakes', stakes, 'paid_out', paid_out, 'hedge_payoff', hedge_payoff, 'hedge_cost', hedge_cost,
+           'hedge_fees', hedge_fees, 't', t)
+         FROM shadow_results ORDER BY expiry DESC LIMIT 50",
+    )
+    .fetch_all(&mut *c)
+    .await?;
     Ok(json!({
         "t": now,
         "riskLimit": app.cfg.risk_limit,
-        "spreads": spread_summary(&c, now - 24 * 3_600_000)?,
+        "spreads": spread_summary(&mut c, now - 24 * 3_600_000).await?,
         "series": series,
         "fills": fills,
         "results": results,
@@ -205,14 +204,14 @@ async fn markets(State(app): State<Shared>) -> ApiResult<Response> {
         server_time: now,
         cutoff_ms: CUTOFF_MS,
         series: series(),
-        pool: pool_info(&app.db.lock())?,
+        pool: pool_info(&mut *app.db.conn().await?).await?,
         assets,
     };
     Ok(ok(body))
 }
 
 async fn opt(State(app): State<Shared>) -> ApiResult<Response> {
-    Ok(ok(curves_snapshot(&app)?))
+    Ok(ok(curves_snapshot(&app).await?))
 }
 
 #[derive(Deserialize)]
@@ -221,18 +220,22 @@ struct PerpQ {
 }
 
 async fn perp(State(app): State<Shared>, Query(q): Query<PerpQ>) -> ApiResult<Response> {
-    let a = pricing::markets::asset_by_sym(q.sym.as_deref().unwrap_or_default()).ok_or_else(|| http(400, "Unknown market."))?;
+    let a = pricing::markets::asset_by_sym(q.sym.as_deref().unwrap_or_default())
+        .ok_or_else(|| http(400, "Unknown market."))?;
     crate::perp::snapshot(&app, a).await.map(ok).map_err(|e| http(502, format!("Hyperliquid data unavailable: {e}")))
 }
 
 async fn desk_h(State(app): State<Shared>) -> ApiResult<Response> {
-    Ok(ok(desk(&app)?))
+    Ok(ok(desk(&app).await?))
 }
 
 #[derive(Deserialize)]
 struct CandleQ {
     sym: Option<String>,
     gran: Option<String>,
+    /// Unix seconds: return the page of candles that start before this (scrolling back). Absent: the latest.
+    before: Option<i64>,
+    limit: Option<i64>,
 }
 
 async fn candles(State(app): State<Shared>, Query(q): Query<CandleQ>) -> ApiResult<Response> {
@@ -242,7 +245,10 @@ async fn candles(State(app): State<Shared>, Query(q): Query<CandleQ>) -> ApiResu
         let list: Vec<String> = GRANS.iter().map(|g| g.to_string()).collect();
         return Err(http(400, format!("gran must be one of {}.", list.join(", "))));
     };
-    Ok(ok(m.candles(gran)))
+    match q.before {
+        Some(before) => Ok(ok(history::page(&app, m, gran, before, q.limit.unwrap_or(history::PAGE_MAX)).await?)),
+        None => Ok(ok(m.candles(gran))),
+    }
 }
 
 #[derive(Deserialize)]
@@ -258,12 +264,12 @@ async fn stream_h(
     State(app): State<Shared>,
     Query(q): Query<StreamQ>,
 ) -> ApiResult<Sse<impl Stream<Item = Result<SseEvent, Infallible>>>> {
-    let user = user_from(&app, q.token.as_deref())?.map(|u| u.id);
+    let user = user_from(&app, q.token.as_deref()).await?.map(|u| u.id);
     let rx = app.events.subscribe();
     let first = vec![
         Ok(SseEvent::default().retry(Duration::from_millis(2000)).comment("hello")),
-        Ok(sse_event("prices", &serde_json::to_string(&snapshot(&app)?).unwrap_or_default())),
-        Ok(sse_event("curves", &serde_json::to_string(&curves_snapshot(&app)?).unwrap_or_default())),
+        Ok(sse_event("prices", &serde_json::to_string(&snapshot(&app).await?).unwrap_or_default())),
+        Ok(sse_event("curves", &serde_json::to_string(&curves_snapshot(&app).await?).unwrap_or_default())),
     ];
     let live = BroadcastStream::new(rx).filter_map(move |ev| {
         let user = user.clone();
@@ -279,36 +285,56 @@ async fn stream_h(
 }
 
 async fn session(State(app): State<Shared>) -> ApiResult<Response> {
-    let u = create_user(&app)?;
-    Ok(created(json!({ "token": u.token, "account": account(&app, &u.id)? })))
+    let u = create_user(&app).await?;
+    Ok(created(json!({ "token": u.token, "account": account(&app, &u.id).await? })))
+}
+
+/// Supabase settings the browser needs to show the login options (the anon key is public by design).
+async fn auth_config(State(app): State<Shared>) -> ApiResult<Response> {
+    Ok(ok(match (&app.cfg.supabase_url, &app.cfg.supabase_anon_key) {
+        (Some(url), Some(key)) => json!({ "enabled": true, "url": url, "anonKey": key }),
+        _ => json!({ "enabled": false }),
+    }))
+}
+
+/// Trades a Supabase access token for this account's Bracket token. The browser's current anonymous account (its
+/// bearer token, if any) is claimed on first login.
+async fn auth_login(State(app): State<Shared>, h: HeaderMap, body: Bytes) -> ApiResult<Response> {
+    let b = body_json(&body)?;
+    let access =
+        b["accessToken"].as_str().filter(|t| !t.is_empty()).ok_or_else(|| http(400, "accessToken is required."))?;
+    let who = auth::verify(&app, access).await?;
+    let current = user_from(&app, bearer(&h)).await?;
+    let u = engine::login(&app, &who.id, who.email.as_deref(), current).await?;
+    Ok(ok(json!({ "token": u.token, "account": account(&app, &u.id).await? })))
 }
 
 async fn me(State(app): State<Shared>, h: HeaderMap) -> ApiResult<Response> {
-    let u = require_user(&app, &h)?;
-    Ok(ok(account(&app, &u.id)?))
+    let u = require_user(&app, &h).await?;
+    Ok(ok(account(&app, &u.id).await?))
 }
 
 async fn me_reset(State(app): State<Shared>, h: HeaderMap) -> ApiResult<Response> {
-    let u = require_user(&app, &h)?;
-    reset_account(&app, &u.id)?;
-    Ok(ok(account(&app, &u.id)?))
+    let u = require_user(&app, &h).await?;
+    reset_account(&app, &u.id).await?;
+    Ok(ok(account(&app, &u.id).await?))
 }
 
 async fn me_name(State(app): State<Shared>, h: HeaderMap, body: Bytes) -> ApiResult<Response> {
-    let u = require_user(&app, &h)?;
+    let u = require_user(&app, &h).await?;
     let b = body_json(&body)?;
-    engine::rename(&app, &u.id, b["name"].as_str().unwrap_or_default())?;
-    Ok(ok(account(&app, &u.id)?))
+    engine::rename(&app, &u.id, b["name"].as_str().unwrap_or_default()).await?;
+    Ok(ok(account(&app, &u.id).await?))
 }
 
 async fn bets_place(State(app): State<Shared>, h: HeaderMap, body: Bytes) -> ApiResult<Response> {
-    let u = require_user(&app, &h)?;
+    let u = require_user(&app, &h).await?;
     let inp = parse_place(&body_json(&body)?)?;
-    let bet = place_bet(&app, &u.id, &inp)?;
+    let bet = place_bet(&app, &u.id, &inp).await?;
     if bet.kind == pricing::types::BetKind::Opt {
         app.book_changed.notify_one();
     }
-    Ok(created(json!({ "bet": bet, "account": account(&app, &u.id)? })))
+    Ok(created(json!({ "bet": bet, "account": account(&app, &u.id).await? })))
 }
 
 async fn bets_close(
@@ -317,23 +343,23 @@ async fn bets_close(
     Path(id): Path<String>,
     body: Bytes,
 ) -> ApiResult<Response> {
-    let u = require_user(&app, &h)?;
+    let u = require_user(&app, &h).await?;
     let id: i64 = id.parse().map_err(|_| http(404, "Not found."))?;
     let b = body_json(&body)?;
-    let bet = close_bet(&app, &u.id, id, b["minValue"].as_f64())?;
+    let bet = close_bet(&app, &u.id, id, b["minValue"].as_f64()).await?;
     if bet.kind == pricing::types::BetKind::Opt {
         app.book_changed.notify_one();
     }
-    Ok(ok(json!({ "bet": bet, "account": account(&app, &u.id)? })))
+    Ok(ok(json!({ "bet": bet, "account": account(&app, &u.id).await? })))
 }
 
 async fn recent(State(app): State<Shared>) -> ApiResult<Response> {
-    Ok(ok(engine::recent(&app.db.lock())?))
+    Ok(ok(engine::recent(&app).await?))
 }
 
 async fn leaderboard(State(app): State<Shared>, h: HeaderMap) -> ApiResult<Response> {
-    let you = user_from(&app, bearer(&h))?.map(|u| u.id);
-    Ok(ok(engine::leaderboard(&app, you.as_deref())?))
+    let you = user_from(&app, bearer(&h)).await?.map(|u| u.id);
+    Ok(ok(engine::leaderboard(&app, you.as_deref()).await?))
 }
 
 async fn not_found() -> ApiResult<J> {
@@ -367,6 +393,8 @@ pub fn router(app: Shared) -> Router {
         .route("/perp", get(perp))
         .route("/stream", get(stream_h))
         .route("/session", post(session))
+        .route("/auth/config", get(auth_config))
+        .route("/auth/login", post(auth_login))
         .route("/me", get(me))
         .route("/me/reset", post(me_reset))
         .route("/me/name", post(me_name))

@@ -18,6 +18,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 WORKDIR /app
 COPY --from=build /app/target/release/bracket /app/bracket
 COPY --from=build /app/dist /app/dist
-ENV PROD=1 PORT=8787 DB_PATH=/app/data/bracket.db DIST_DIR=/app/dist
+# DATABASE_URL (and SUPABASE_URL / SUPABASE_ANON_KEY for logins) come from the host, e.g. Render's dashboard.
+ENV PROD=1 PORT=8787 DIST_DIR=/app/dist
 EXPOSE 8787
 CMD ["/app/bracket"]

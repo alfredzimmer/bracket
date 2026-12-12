@@ -17,7 +17,15 @@ fn flag(key: &str) -> bool {
 #[derive(Clone, Debug)]
 pub struct Config {
     pub port: u16,
-    pub db_path: String,
+    /// Postgres connection string. In production, Supabase's session pooler URL (see README, "Database").
+    pub database_url: String,
+    /// Postgres schema to use instead of `public` (tests give each run its own).
+    pub db_schema: Option<String>,
+    pub db_max_conns: u32,
+    /// Supabase project URL and its public (anon / publishable) key, for logging in. Unset: logins are off and
+    /// accounts stay anonymous.
+    pub supabase_url: Option<String>,
+    pub supabase_anon_key: Option<String>,
     /// Serve the built site from `dist_dir` (production).
     pub prod: bool,
     pub dist_dir: String,
@@ -74,7 +82,14 @@ impl Config {
         };
         Self {
             port: int("PORT", 8787) as u16,
-            db_path: env::var("DB_PATH").unwrap_or_else(|_| "data/bracket.db".into()),
+            database_url: env::var("DATABASE_URL").unwrap_or_else(|_| "postgres://localhost/bracket".into()),
+            db_schema: env::var("DB_SCHEMA").ok().filter(|v| !v.is_empty()),
+            db_max_conns: int("DB_MAX_CONNS", 5).clamp(1, 50) as u32,
+            supabase_url: env::var("SUPABASE_URL")
+                .ok()
+                .map(|v| v.trim().trim_end_matches('/').to_string())
+                .filter(|v| !v.is_empty()),
+            supabase_anon_key: env::var("SUPABASE_ANON_KEY").ok().filter(|v| !v.is_empty()),
             prod: env::var("NODE_ENV").is_ok_and(|v| v == "production") || flag("PROD"),
             dist_dir: env::var("DIST_DIR").unwrap_or_else(|_| "dist".into()),
             sim_only: flag("SIM_ONLY"),
@@ -107,9 +122,20 @@ impl Config {
         }
     }
 
-    /// Defaults with an in-memory database and every network source off, for tests.
+    /// Defaults with a fresh schema in the test database and every network source off, for tests.
+    /// TEST_DATABASE_URL overrides the database (default: postgres://localhost/bracket_test).
     #[cfg(test)]
     pub fn test() -> Self {
-        Self { db_path: ":memory:".into(), sim_only: true, opt_off: true, hypercall_off: true, ..Self::from_env() }
+        Self {
+            database_url: env::var("TEST_DATABASE_URL").unwrap_or_else(|_| "postgres://localhost/bracket_test".into()),
+            db_schema: Some(format!("t_{}", uuid::Uuid::new_v4().simple())),
+            db_max_conns: 4,
+            supabase_url: None,
+            supabase_anon_key: None,
+            sim_only: true,
+            opt_off: true,
+            hypercall_off: true,
+            ..Self::from_env()
+        }
     }
 }

@@ -14,14 +14,20 @@ This is a learning project. `PLAN-hedged.md` has the reasoning and findings.
 
 ## Quick start
 
-Needs Node 24+, pnpm, and a Rust toolchain (rustup) with the `wasm32-unknown-unknown` target and the `wasm-bindgen`
-CLI at the version in `Cargo.lock` (`cargo install wasm-bindgen-cli --version 0.2.130`). `pnpm dev` builds the
-WebAssembly pricing on first run, then starts the Rust API and Vite.
+Needs Node 24+, pnpm, a Rust toolchain (rustup) with the `wasm32-unknown-unknown` target and the `wasm-bindgen`
+CLI at the version in `Cargo.lock` (`cargo install wasm-bindgen-cli --version 0.2.130`), and Postgres (locally,
+`brew install postgresql@17 && brew services start postgresql@17` works). `pnpm dev` builds the WebAssembly pricing
+on first run, then starts the Rust API and Vite.
 
 ```sh
+createdb bracket        # the dev database (DATABASE_URL defaults to postgres://localhost/bracket)
+createdb bracket_test   # the test database (each test run makes its own schema in it)
 pnpm install
 pnpm dev
 ```
+
+`pnpm dev` reads `.env` if there is one: copy `.env.example` to point at another database or to turn on logins.
+The server applies its migrations (`crates/server/migrations/`) on boot.
 
 Open http://localhost:5173.
 
@@ -55,6 +61,11 @@ Other commands: `pnpm test` (Rust tests + typecheck), `pnpm gen:types` (TypeScri
    Betting and closing early stop when that 30-minute window starts. Until then you can close early at fair value.
 5. **Compare.** The Leaderboard tab ranks everyone by equity (balance plus open bets at fair value). Rename yourself
    there.
+6. **Log in (optional).** Everyone starts with an anonymous paper account saved in the browser. **Log in** (an email
+   link, or GitHub/Google if they're switched on in Supabase) ties that account, with its balance and bets, to the
+   login, so it opens on any device. See [Logins](#logins).
+7. **Scroll back.** Scroll on the chart to zoom out over price history, and scroll sideways (or Shift + scroll) to pan
+   back. History comes from the database, and anything missing is fetched from Coinbase or Hyperliquid and saved.
 
 Gold, NVDA, crude oil and EUR/USD, plus hourly to monthly BTC/ETH/SOL expiries, are still available under
 **Practice markets**. They're priced by a simple model and settle on Coinbase (see [Practice markets](#practice-markets)).
@@ -122,6 +133,27 @@ These are the original prototype markets, kept for fun.
   while its home market is open. Nights and weekends it trades on its own book, so expect it to drift from the last
   Nasdaq or COMEX print. Any feed that fails to backfill falls back to a simulated random walk.
 
+### Price history
+
+Every live market's candles (1 minute to 6 hours) are written to the `candles` table every 30 seconds, along with the
+history each feed backfills at boot. Scrolling the chart asks `GET /api/candles?before=…` for older pages. Where the
+database has gaps, the server fetches that window from Coinbase or Hyperliquid and stores it first. So history
+grows on its own and survives restarts. 1-minute candles are kept 14 days and 5-minute candles 90 days; bigger
+sizes are kept forever (well under 200 MB a year across every market). Simulated markets are never stored.
+
+Code: `crates/server/src/history.rs`.
+
+### Logins
+
+Accounts stay anonymous until someone logs in. Logging in uses **Supabase Auth**: the browser signs in with Supabase
+(an email link or an OAuth provider, through Supabase's REST endpoints, no SDK) and sends the access token to
+`POST /api/auth/login` once. The server asks Supabase who the token belongs to and returns that account's Bracket
+token, which the browser keeps using as before. The first login claims the browser's current anonymous account, so
+its balance and bets carry over. Later logins, on any device, open the same account. Logging out starts a fresh
+anonymous account in that browser. Without `SUPABASE_URL` and `SUPABASE_ANON_KEY`, logins are off.
+
+Code: `crates/server/src/auth.rs`, `engine::login`, `web/src/auth.ts`, `web/src/components/Account.tsx`.
+
 ### House pool
 
 Stakes go into one pool and payouts come out of it. A bet is refused if its payout is over 0.5% of the pool, or if the
@@ -129,12 +161,29 @@ pool couldn't cover every open payout at once.
 
 ---
 
-## Deploy (free, on Render)
+## Deploy (free, on Render + Supabase)
 
-`render.yaml` describes one free Render web service that serves both the site and the API.
+`render.yaml` describes one free Render web service that serves both the site and the API. Its data lives in a free
+Supabase project (Postgres, plus Auth for logins).
 
-1. Sign in at [render.com](https://render.com) with GitHub.
-2. **New → Blueprint**, pick this repo, and click **Apply**.
+1. **Supabase.** Create a project at [supabase.com](https://supabase.com), in a US West region (closest to Render's
+   Oregon). Then:
+   - **Connect → Session pooler**: copy the connection string (port 5432; it works over IPv4, which Render needs)
+     and put your database password in it. That's `DATABASE_URL`. Don't use the transaction pooler (port 6543): the
+     server uses prepared statements.
+   - **Project Settings → API**: copy the project URL (`SUPABASE_URL`) and the anon / publishable key
+     (`SUPABASE_ANON_KEY`). The anon key is public by design. Never use the service-role key here.
+   - **Authentication → URL Configuration**: set the Site URL to your main deploy, and add every page the app is
+     served from to **Redirect URLs**: `https://alfredz.me/bracket/`, your Render URL, and `http://localhost:5173`.
+   - Email links work out of the box (Supabase's built-in mailer sends only a few emails an hour; add your own SMTP
+     under Authentication → Emails for more). For GitHub or Google, switch the provider on under Authentication →
+     Sign In / Providers and follow its steps.
+2. **Render.** Sign in at [render.com](https://render.com) with GitHub, **New → Blueprint**, pick this repo, and click
+   **Apply**. When it asks, fill in `DATABASE_URL`, `SUPABASE_URL` and `SUPABASE_ANON_KEY` (they're marked
+   `sync: false`, so they live only in Render's dashboard).
+
+The tables get row-level security switched on with no policies, so Supabase's public REST API can't read them. Only
+the server, connecting as the database owner, can.
 
 It builds the `Containerfile` (Rust server, WebAssembly pricing and the site in one stage, a slim Debian image to run)
 and redeploys on every push to `main`.
@@ -144,11 +193,12 @@ Two things to know about the free tier:
   production the server requests its own public URL (`RENDER_EXTERNAL_URL`, which Render sets) every 10 minutes, which
   counts as a visit. Running 24/7 uses ~744 of the 750 free hours a month, so keep this the only free service on the account.
   Set `KEEPALIVE_URL=off` to stop it. If it ever does sleep, the next visit takes about a minute.
-- **Data resets.** It has no permanent disk, so paper accounts and bets reset whenever it restarts or redeploys.
-  Visitors simply get a fresh 10,000 USDC.
+- **Data lives in Supabase**, so accounts, bets, the house book and price history survive restarts and redeploys.
+  Supabase pauses free projects after a week without database activity; the always-on server never lets that
+  happen.
 
 Vercel isn't an option as-is: it runs short-lived functions, and this server needs to stay running for its live feeds,
-settlement and hedger, with a database file on disk.
+settlement and hedger.
 
 ### The copy on alfredz.me/bracket
 
@@ -167,7 +217,8 @@ Rebuild the site copy whenever the frontend or the API's shapes change, since th
 | Language | Rust for the server and pricing; TypeScript for the browser |
 | Server | Rust: tokio + axum, reqwest and tokio-tungstenite for venue data. One binary (`bracket`) |
 | Pricing | `crates/pricing`, shared: linked by the server, compiled to WebAssembly for the browser. TypeScript types generated by ts-rs |
-| Database | SQLite via rusqlite (bundled). Money is stored in integer cents. Same schema as the earlier TypeScript server, so old databases open |
+| Database | Postgres (Supabase in production) via sqlx, async, with migrations embedded in the binary. Money is stored in integer cents |
+| Logins | Supabase Auth (email links, OAuth), exchanged once for the account's own bearer token |
 | Live updates | Server-Sent Events (prices every 500 ms, curves and books every 5 s) |
 | Frontend | React 19 + Vite 8. Charts are hand-drawn on `<canvas>` and SVG, with no chart library |
 | Styling | One plain CSS file (`web/src/styles.css`) with color tokens at the top. Inter font |
@@ -187,15 +238,19 @@ crates/
     main.rs            startup, background loops, `bracket report`
     api.rs             HTTP routes, SSE stream, static site
     engine.rs          accounts, place / close / settle bets, leaderboard
-    db.rs              SQLite schema, migrations and queries
+    db.rs              Postgres pool and queries (schema in ../migrations/)
+    auth.rs            Supabase Auth: who an access token belongs to
+    history.rs         price history: writing candles, paging older ones, filling gaps from the venues
     feed.rs            Coinbase and Hyperliquid feeds, simulated fallback
     options/           venues.rs (Derive + Hypercall), chains.rs, book.rs, hedger.rs, exec.rs, research.rs
-    tests.rs           end-to-end tests, including a bit-for-bit check against the old TypeScript curve builder
+    tests.rs           end-to-end tests on Postgres, including a bit-for-bit check against the old TypeScript curve builder
+  server/migrations/   SQL migrations, applied at boot
 web/src/
   App.tsx            routing and the trading terminal
   pricing.ts         the WebAssembly pricing, wrapped
   gen/               TypeScript types generated from crates/pricing
-  components/        Landing, Chart, Ladder, Ticket, Positions, Desk, Nav
+  auth.ts            Supabase login (email link, OAuth redirect) without the SDK
+  components/        Landing, Chart, Ladder, Ticket, Positions, Desk, Nav, Account (the login menu)
   styles.css         all styles and color tokens
 shared/              The original TypeScript pricing, kept as the oracle for scripts/parity-fixtures.ts
 scripts/             dev.mjs, build-wasm.mjs, gen-types.mjs, parity-fixtures.ts
@@ -210,7 +265,10 @@ All optional, set as environment variables.
 | Variable | Default | What it does |
 | --- | --- | --- |
 | `PORT` | `8787` | API / app port |
-| `DB_PATH` | `data/bracket.db` | SQLite file |
+| `DATABASE_URL` | `postgres://localhost/bracket` | Postgres connection string. In production, Supabase's Session pooler URL |
+| `DB_MAX_CONNS` | `5` | Database connection pool size |
+| `SUPABASE_URL` / `SUPABASE_ANON_KEY` | unset | Supabase project URL and anon key. Both set: logins are on |
+| `TEST_DATABASE_URL` | `postgres://localhost/bracket_test` | Database the tests use (each run gets fresh schemas) |
 | `START_BALANCE` | `10000` | Demo USDC for new accounts |
 | `POOL_START` | `2000000` | House pool seeded on first run |
 | `MAX_PAYOUT_FRACTION` | `0.005` | Largest single payout, as a fraction of the pool |
@@ -233,13 +291,15 @@ Logged-in routes take `Authorization: Bearer <token>` (from `POST /api/session`)
 | Route | Returns |
 | --- | --- |
 | `POST /api/session` | A new paper account: `{ token, account }` |
+| `GET /api/auth/config` | Whether logins are on, with the Supabase URL and anon key: `{ enabled, url, anonKey }` |
+| `POST /api/auth/login` | Trade a Supabase access token for the account's token: `{ accessToken }` → `{ token, account }` |
 | `GET /api/me` · `POST /api/me/reset` | Your account, open bets and history · reset your balance |
 | `POST /api/me/name` | Rename yourself on the leaderboard: `{ name }` (3–20 letters, digits, `-`, `_`) |
 | `POST /api/bets` | Place a bet: `{ sym, series, side, lo, hi, stake, minMult }`. Derive expiries use `series: "opt:<expiry ms>"` |
 | `POST /api/bets/:id/close` | Close early: `{ minValue }` |
 | `GET /api/markets` | Assets, practice expiries, pool, server time |
 | `GET /api/opt` | Derive expiries with their pricing curve and house book |
-| `GET /api/candles?sym=BTC&gran=900` | Price candles (`gran`: 60, 300, 900, 3600, 21600 s) |
+| `GET /api/candles?sym=BTC&gran=900` | Price candles (`gran`: 60, 300, 900, 3600, 21600 s). Add `before=<unix s>` (and `limit`, max 300) for the page of older candles ending there |
 | `GET /api/stream?token=…` | SSE events: `prices`, `curves`, `account` |
 | `GET /api/recent` | Latest 24 bets from everyone |
 | `GET /api/leaderboard` | Top 25 by equity |

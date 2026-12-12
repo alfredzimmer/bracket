@@ -5,12 +5,13 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use pricing::options::{Leg, nearest_strike, range_shape};
-use rusqlite::{Connection, params};
 use serde::Serialize;
+use sqlx::{FromRow, PgConnection};
 
 use super::chains::{curve_of, is_fresh};
 use super::exec::legs_cost;
 use crate::app::{App, Shared, now_ms};
+use crate::db::DbResult;
 
 const YEAR_MS: f64 = 365.0 * 24.0 * 3_600_000.0;
 
@@ -24,9 +25,9 @@ const SHAPES: [(&str, f64, f64); 6] = [
     ("−1σ ±0.5σ", -1.0, 0.5),
 ];
 
-pub fn sample_once(app: &App, now: i64) -> rusqlite::Result<usize> {
+pub async fn sample_once(app: &App, now: i64) -> DbResult<usize> {
     let mut n = 0;
-    let c = app.db.lock();
+    let mut t = app.db.pool.begin().await?;
     for ch in app.chains.all() {
         if !is_fresh(app, &ch, now) || ch.expiry <= now {
             continue;
@@ -56,27 +57,28 @@ pub fn sample_once(app: &App, now: i64) -> rusqlite::Result<usize> {
             if !buy.mark.is_finite() || buy.mark <= 0.0 || buy.mark > 1.0 {
                 continue;
             }
-            c.prepare_cached(
+            sqlx::query(
                 "INSERT INTO hedge_cost_samples (t, venue, sym, expiry, quote_kind, shape, lo, hi, mark, buy, sell, fee)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            )?
-            .execute(params![
-                now,
-                ch.venue.as_str(),
-                ch.sym,
-                ch.expiry,
-                ch.quote_kind.as_str(),
-                label,
-                lo,
-                hi,
-                buy.mark,
-                buy.exec,
-                sell.exec.map(|s| -s),
-                buy.fee
-            ])?;
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
+            )
+            .bind(now)
+            .bind(ch.venue.as_str())
+            .bind(&ch.sym)
+            .bind(ch.expiry)
+            .bind(ch.quote_kind.as_str())
+            .bind(label)
+            .bind(lo)
+            .bind(hi)
+            .bind(buy.mark)
+            .bind(buy.exec)
+            .bind(sell.exec.map(|s| -s))
+            .bind(buy.fee)
+            .execute(&mut *t)
+            .await?;
             n += 1;
         }
     }
+    t.commit().await?;
     Ok(n)
 }
 
@@ -87,7 +89,7 @@ pub fn start_research(app: &Shared) {
         let mut iv = tokio::time::interval(Duration::from_millis(a.cfg.sample_ms.max(1000) as u64));
         loop {
             iv.tick().await;
-            if let Err(e) = sample_once(&a, now_ms()) {
+            if let Err(e) = sample_once(&a, now_ms()).await {
                 eprintln!("[research] {e}");
             }
         }
@@ -98,7 +100,7 @@ pub fn start_research(app: &Shared) {
         loop {
             iv.tick().await;
             let cutoff = now_ms() - (a.cfg.sample_keep_days * 86_400_000.0) as i64;
-            let _ = a.db.lock().execute("DELETE FROM hedge_cost_samples WHERE t < ?", [cutoff]);
+            let _ = sqlx::query("DELETE FROM hedge_cost_samples WHERE t < $1").bind(cutoff).execute(&a.db.pool).await;
         }
     });
 }
@@ -145,6 +147,7 @@ fn median(mut xs: Vec<f64>) -> Option<f64> {
     Some(if xs.len() % 2 == 1 { xs[m] } else { (xs[m - 1] + xs[m]) / 2.0 })
 }
 
+#[derive(FromRow)]
 struct Sample {
     t: i64,
     venue: String,
@@ -158,24 +161,13 @@ struct Sample {
     fee: f64,
 }
 
-pub fn spread_summary(c: &Connection, since: i64) -> rusqlite::Result<Vec<SpreadRow>> {
-    let rows: Vec<Sample> = c
-        .prepare_cached("SELECT t, venue, sym, expiry, quote_kind, shape, mark, buy, sell, fee FROM hedge_cost_samples WHERE t >= ?")?
-        .query_map([since], |r| {
-            Ok(Sample {
-                t: r.get(0)?,
-                venue: r.get(1)?,
-                sym: r.get(2)?,
-                expiry: r.get(3)?,
-                quote_kind: r.get(4)?,
-                shape: r.get(5)?,
-                mark: r.get(6)?,
-                buy: r.get(7)?,
-                sell: r.get(8)?,
-                fee: r.get(9)?,
-            })
-        })?
-        .collect::<Result<_, _>>()?;
+pub async fn spread_summary(c: &mut PgConnection, since: i64) -> DbResult<Vec<SpreadRow>> {
+    let rows: Vec<Sample> = sqlx::query_as(
+        "SELECT t, venue, sym, expiry, quote_kind, shape, mark, buy, sell, fee FROM hedge_cost_samples WHERE t >= $1",
+    )
+    .bind(since)
+    .fetch_all(c)
+    .await?;
     let mut groups: BTreeMap<(String, String, &'static str, String, String), Vec<Sample>> = BTreeMap::new();
     for r in rows {
         let key = (

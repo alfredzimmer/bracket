@@ -16,9 +16,9 @@ pub fn http(status: u16, msg: impl Into<String>) -> ApiError {
     ApiError::Http(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST), msg.into())
 }
 
-impl From<rusqlite::Error> for ApiError {
-    fn from(e: rusqlite::Error) -> Self {
-        ApiError::Internal(format!("sqlite: {e}"))
+impl From<sqlx::Error> for ApiError {
+    fn from(e: sqlx::Error) -> Self {
+        ApiError::Internal(format!("database: {e}"))
     }
 }
 

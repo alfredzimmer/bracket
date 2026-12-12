@@ -1,7 +1,11 @@
 // Runs the Rust API server and the Vite dev server together. Rebuilds the WebAssembly pricing first if it's missing.
+// Settings come from the environment, or from .env if there is one (see .env.example). Without DATABASE_URL the
+// server uses a local Postgres database named "bracket" (createdb bracket).
 //   pnpm dev
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
+
+if (existsSync('.env')) process.loadEnvFile('.env');
 
 if (!existsSync('web/src/wasm/pricing_wasm.js')) {
   const r = spawnSync(process.execPath, ['scripts/build-wasm.mjs', '--dev'], { stdio: 'inherit' });

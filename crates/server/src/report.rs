@@ -5,10 +5,10 @@ use crate::config::Config;
 use crate::db::Db;
 use crate::options::research::spread_summary;
 
-pub fn run(cfg: &Config, hours: Option<f64>) -> rusqlite::Result<()> {
+pub async fn run(cfg: &Config, hours: Option<f64>) -> crate::db::DbResult<()> {
     let hours = hours.unwrap_or(cfg.sample_keep_days * 24.0);
-    let db = Db::open(cfg)?;
-    let rows = spread_summary(&db.lock(), now_ms() - (hours * 3_600_000.0) as i64)?;
+    let db = Db::connect(cfg).await?;
+    let rows = spread_summary(&mut *db.conn().await?, now_ms() - (hours * 3_600_000.0) as i64).await?;
     if rows.is_empty() {
         println!("No samples yet. Run the server and wait for the first sample.");
         return Ok(());

@@ -5,7 +5,10 @@ import { decimalsFor, fmtPx, pct, snapTo } from '../format.ts';
 
 export interface ChartProps {
   candles: Candle[];
+  /** Size of the candles given (seconds). */
   gran: number;
+  /** The expiry's default candle size, which sets the default window (zooming out may use bigger candles). */
+  baseGran: number;
   spot: number;
   vol: number;
   now: number;
@@ -23,6 +26,30 @@ export interface ChartProps {
   probBelowAt?: (p: number) => number;
   /** Partial-payout zones below lo and above hi. */
   ramps?: { wl: number; wh: number };
+  /** Scroll and zoom over price history. */
+  view: ChartView;
+  onView: (v: ChartView) => void;
+}
+
+/** How far the chart is scrolled into the past (ms) and how much more history than the default it shows. */
+export interface ChartView { back: number; zoom: number }
+export const LIVE_VIEW: ChartView = { back: 0, zoom: 1 };
+
+/** Longest stretch of history the chart will show at once. */
+const MAX_SPAN = 2 * 365 * 86_400_000;
+
+/** The time window on screen: from t0 to t1 (ms). By default it shows twice the time left of history, at least 60
+ *  candles of the series' own size; `zoom` widens that and `back` slides it into the past. */
+export function chartWindow(now: number, expiresAt: number, gran: number, v: ChartView) {
+  const left = Math.max(expiresAt - now, 1000);
+  const hist = Math.max(2 * left, 60 * gran * 1000) * v.zoom;
+  return { t0: now - hist - v.back, t1: expiresAt - v.back };
+}
+
+/** Zoom factor at which the window spans MAX_SPAN. */
+function maxZoom(now: number, expiresAt: number, gran: number) {
+  const left = Math.max(expiresAt - now, 1000);
+  return MAX_SPAN / Math.max(2 * left, 60 * gran * 1000);
 }
 
 const AXIS_W = 78, PAD_T = 14, PAD_B = 26, HANDLE = 9;
@@ -37,6 +64,11 @@ export function Chart(props: ChartProps) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const latest = useRef(props);
   latest.current = props;
+  // The view including wheel events React hasn't rendered yet: a trackpad sends several per frame, and each must
+  // build on the last rather than on the stale prop.
+  const viewNow = useRef(props.view);
+  const viewSeen = useRef(props.view);
+  if (props.view !== viewSeen.current) viewSeen.current = viewNow.current = props.view;
   const geom = useRef<{ y: (p: number) => number; inv: (y: number) => number } | null>(null);
   const hoverY = useRef<number | null>(null);
   const drag = useRef<{ k: 'lo' | 'hi' } | { k: 'new'; anchor: number } | null>(null);
@@ -44,7 +76,7 @@ export function Chart(props: ChartProps) {
   const draw = useCallback(() => {
     const cv = canvas.current;
     if (!cv) return;
-    const { candles, gran, spot, vol, now, expiresAt, lo, hi, side, rdec, label, densityAt, ramps } = latest.current;
+    const { candles, gran, baseGran, spot, vol, now, expiresAt, lo, hi, side, rdec, label, densityAt, ramps, view } = latest.current;
     const ctx = cv.getContext('2d')!;
     const dpr = window.devicePixelRatio || 1;
     const W = cv.clientWidth, H = cv.clientHeight;
@@ -67,16 +99,18 @@ export function Chart(props: ChartProps) {
 
     const pw = W - AXIS_W, ph = H - PAD_T - PAD_B, xe = pw - 8;
     const left = Math.max(expiresAt - now, 1000);
-    const histSpan = Math.max(2 * left, 60 * gran * 1000);
-    const t0 = now - histSpan;
-    const x = (t: number) => ((t - t0) / (expiresAt - t0)) * xe;
+    const { t0, t1 } = chartWindow(now, expiresAt, baseGran, view);
+    const x = (t: number) => ((t - t0) / (t1 - t0)) * xe;
     const xNow = x(now);
+    // Scrolled far enough back that "now" is off screen: scale to the history alone.
+    const live = xNow < pw;
     const s = sigma(vol, left);
     const dens = densityAt ?? ((p: number) => density(spot, p, s));
 
-    const visible = candles.filter(c => (c.t + gran) * 1000 > t0);
-    let yLo = Math.min(spot * Math.exp(-2.3 * s), lo - (ramps?.wl ?? 0), ...visible.map(c => c.l));
-    let yHi = Math.max(spot * Math.exp(2.3 * s), hi + (ramps?.wh ?? 0), ...visible.map(c => c.h));
+    const visible = candles.filter(c => (c.t + gran) * 1000 > t0 && c.t * 1000 < t1);
+    const lows = visible.map(c => c.l), highs = visible.map(c => c.h);
+    let yLo = live || !visible.length ? Math.min(spot * Math.exp(-2.3 * s), lo - (ramps?.wl ?? 0), ...lows) : Math.min(...lows);
+    let yHi = live || !visible.length ? Math.max(spot * Math.exp(2.3 * s), hi + (ramps?.wh ?? 0), ...highs) : Math.max(...highs);
     const pad = (yHi - yLo) * 0.05;
     yLo -= pad; yHi += pad;
     const y = (p: number) => PAD_T + ((yHi - p) / (yHi - yLo)) * ph;
@@ -97,17 +131,35 @@ export function Chart(props: ChartProps) {
       ctx.fillText(fmtPx(g, gdec), pw + 8, yy);
     }
 
-    // Time axis
-    const step = TIME_STEPS.find(st => (expiresAt - t0) / st <= 6) ?? TIME_STEPS.at(-1)!;
-    const tf = new Intl.DateTimeFormat(undefined, step >= 86_400_000 ? { month: 'short', day: 'numeric' } : { hour: '2-digit', minute: '2-digit' });
+    // Time axis. Steps of a day or more show dates (with the year once the window spans months).
+    const step = TIME_STEPS.find(st => (t1 - t0) / st <= 6) ?? Math.ceil((t1 - t0) / 6 / 86_400_000) * 86_400_000;
+    const otherYear = new Date(t0).getFullYear() !== new Date(now).getFullYear();
+    const tf = new Intl.DateTimeFormat(undefined, step >= 86_400_000
+      ? (t1 - t0 > 120 * 86_400_000 ? { month: 'short', year: '2-digit' } : { month: 'short', day: 'numeric', ...(otherYear ? { year: '2-digit' } : {}) })
+      : { hour: '2-digit', minute: '2-digit' });
     ctx.textBaseline = 'alphabetic';
     const tzOff = new Date(now).getTimezoneOffset() * 60_000;
-    for (let t = Math.ceil((t0 - tzOff) / step) * step + tzOff; t < expiresAt; t += step) {
+    for (let t = Math.ceil((t0 - tzOff) / step) * step + tzOff; t < t1; t += step) {
       const xx = x(t);
-      if (xx < 24 || Math.abs(xx - xNow) < 72 || xe - xx < 70) continue;
+      if (xx < 24 || (live && Math.abs(xx - xNow) < 72) || xe - xx < 70) continue;
       ctx.fillStyle = C.dim;
       ctx.fillText(tf.format(t), xx - 16, H - 8);
     }
+
+    // Scrolled into the past: say which dates are on screen, since hour labels alone don't.
+    if (view.back > 0) {
+      const df = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+      ctx.fillStyle = C.mut;
+      ctx.textBaseline = 'top';
+      ctx.fillText(`${df.format(t0)} – ${df.format(Math.min(t1, now))}`, 8, PAD_T + 2);
+      ctx.textBaseline = 'alphabetic';
+    }
+
+    // Everything from here to the axis tags stays inside the plot, so a scrolled view never spills onto the axis.
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, 0, pw, H);
+    ctx.clip();
 
     // Future zone
     ctx.fillStyle = rgba(C.panel, 0.6);
@@ -120,7 +172,7 @@ export function Chart(props: ChartProps) {
     const expLabel = 'settles';
     const expW = ctx.measureText(expLabel).width;
     if (xe - xNow > expW + 40) ctx.fillText('now', xNow + 4, H - 8);
-    ctx.fillText(expLabel, xe - expW - 4, H - 8);
+    if (x(expiresAt) <= xe + 1) ctx.fillText(expLabel, xe - expW - 4, H - 8);
     ctx.textBaseline = 'middle';
 
     // 1σ / 2σ cone
@@ -207,13 +259,21 @@ export function Chart(props: ChartProps) {
     ctx.strokeStyle = rgba(C.fg, 0.45);
     ctx.stroke();
 
-    // Price as a line with a soft fill beneath it
-    const line = visible.map(c => [x((c.t + gran / 2) * 1000), y(c.c)] as const);
-    if (line.length) {
-      line.push([xNow, y(spot)]);
+    // Price as a line with a soft fill beneath it, broken where history has a gap (more than 3 candles missing)
+    const runs: Candle[][] = [];
+    for (const c of visible) {
+      const run = runs.at(-1);
+      if (run && c.t - run[run.length - 1].t <= 3 * gran) run.push(c);
+      else runs.push([c]);
+    }
+    runs.forEach((run, ri) => {
+      const line = run.map(c => [x((c.t + gran / 2) * 1000), y(c.c)] as [number, number]);
+      const lastRun = ri === runs.length - 1;
+      const reachesNow = lastRun && now / 1000 - run[run.length - 1].t <= 3 * gran;
+      if (reachesNow) line.push([xNow, y(spot)]);
       ctx.beginPath();
       line.forEach(([px, py], i) => (i ? ctx.lineTo(px, py) : ctx.moveTo(px, py)));
-      ctx.lineTo(xNow, PAD_T + ph);
+      ctx.lineTo(line[line.length - 1][0], PAD_T + ph);
       ctx.lineTo(line[0][0], PAD_T + ph);
       ctx.closePath();
       ctx.fillStyle = rgba(C.fg, 0.045);
@@ -225,9 +285,12 @@ export function Chart(props: ChartProps) {
       ctx.lineJoin = 'round';
       ctx.stroke();
       ctx.lineWidth = 1;
-      ctx.fillStyle = C.fg;
-      ctx.beginPath(); ctx.arc(xNow, y(spot), 3.2, 0, Math.PI * 2); ctx.fill();
-    }
+      if (reachesNow) {
+        ctx.fillStyle = C.fg;
+        ctx.beginPath(); ctx.arc(xNow, y(spot), 3.2, 0, Math.PI * 2); ctx.fill();
+      }
+    });
+    ctx.restore();
 
     // Mark line
     const ys = y(spot);
@@ -255,9 +318,10 @@ export function Chart(props: ChartProps) {
       ctx.fillStyle = fg;
       ctx.fillText(fmtPx(v, dec), pw + 8, yy + 1);
     };
-    tag(hi, bc, bInk);
-    tag(lo, bc, bInk);
-    tag(spot, C.fg, C.bg);
+    const onAxis = (v: number) => y(v) > PAD_T - 9 && y(v) < PAD_T + ph + 9;
+    if (onAxis(hi)) tag(hi, bc, bInk);
+    if (onAxis(lo)) tag(lo, bc, bInk);
+    if (onAxis(spot)) tag(spot, C.fg, C.bg);
 
     // Hover crosshair with the chance of settling beyond it
     const hy = hoverY.current;
@@ -279,6 +343,32 @@ export function Chart(props: ChartProps) {
     ro.observe(canvas.current!);
     return () => ro.disconnect();
   }, [draw]);
+
+  // Vertical scroll zooms the history out or in (keeping the right edge put); sideways scroll, or Shift + scroll,
+  // pans through it. A non-passive listener, so the page itself doesn't scroll.
+  useEffect(() => {
+    const cv = canvas.current!;
+    const onWheel = (e: WheelEvent) => {
+      const { now, expiresAt, baseGran: gran, onView } = latest.current;
+      const view = viewNow.current;
+      const set = (v: ChartView) => { viewNow.current = v; onView(v); };
+      e.preventDefault();
+      const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? cv.clientHeight : 1;
+      const dx = (e.shiftKey && !e.deltaX ? e.deltaY : e.deltaX) * unit;
+      const dy = e.shiftKey ? 0 : e.deltaY * unit;
+      const { t0, t1 } = chartWindow(now, expiresAt, gran, view);
+      const pw = Math.max(cv.clientWidth - AXIS_W, 1);
+      if (Math.abs(dx) > Math.abs(dy)) {
+        set({ ...view, back: Math.max(0, Math.min(view.back - (dx / pw) * (t1 - t0), MAX_SPAN)) });
+      } else if (dy) {
+        // The right edge doesn't depend on zoom, so the window grows or shrinks to the left.
+        const zoom = Math.min(Math.max(view.zoom * Math.exp(dy * 0.002), 0.25), Math.max(1, maxZoom(now, expiresAt, gran)));
+        set({ ...view, zoom });
+      }
+    };
+    cv.addEventListener('wheel', onWheel, { passive: false });
+    return () => cv.removeEventListener('wheel', onWheel);
+  }, []);
 
   const relY = (e: React.PointerEvent) => e.clientY - canvas.current!.getBoundingClientRect().top;
   const near = (yy: number, p: number) => geom.current != null && Math.abs(yy - geom.current.y(p)) < HANDLE;
@@ -312,7 +402,7 @@ export function Chart(props: ChartProps) {
     <canvas
       ref={canvas}
       className="chart"
-      aria-label="Price chart. Drag vertically to set the range you are betting on."
+      aria-label="Price chart. Drag vertically to set the range you are betting on. Scroll to zoom out over price history; scroll sideways to pan."
       onPointerDown={onDown}
       onPointerMove={onMove}
       onPointerUp={onUp}

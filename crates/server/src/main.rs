@@ -8,11 +8,13 @@
 
 mod api;
 mod app;
+mod auth;
 mod config;
 mod db;
 mod engine;
 mod error;
 mod feed;
+mod history;
 mod options;
 mod perp;
 mod report;
@@ -35,7 +37,7 @@ fn spawn_loops(app: &Shared) {
             if a.events.receiver_count() == 0 {
                 continue;
             }
-            match api::snapshot(&a) {
+            match api::snapshot(&a).await {
                 Ok(s) => a.emit("prices", &s, None),
                 Err(e) => eprintln!("[stream] {e}"),
             }
@@ -53,7 +55,7 @@ fn spawn_loops(app: &Shared) {
             if a.events.receiver_count() == 0 {
                 continue;
             }
-            match api::curves_snapshot(&a) {
+            match api::curves_snapshot(&a).await {
                 Ok(s) => a.emit("curves", &s, None),
                 Err(e) => eprintln!("[stream] {e}"),
             }
@@ -66,7 +68,7 @@ fn spawn_loops(app: &Shared) {
         let mut iv = tokio::time::interval(Duration::from_millis(500));
         loop {
             iv.tick().await;
-            if let Err(e) = engine::settle_due(&a, now_ms()) {
+            if let Err(e) = engine::settle_due(&a, now_ms()).await {
                 eprintln!("[settle] {e}");
             }
         }
@@ -115,23 +117,24 @@ async fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("report") {
         let hours = args.get(1).and_then(|h| h.parse::<f64>().ok()).filter(|h| *h > 0.0);
-        if let Err(e) = report::run(&cfg, hours) {
+        if let Err(e) = report::run(&cfg, hours).await {
             eprintln!("[report] {e}");
             std::process::exit(1);
         }
         return;
     }
 
-    let app: Shared = match App::new(cfg) {
+    let app: Shared = match App::new(cfg).await {
         Ok(a) => Arc::new(a),
         Err(e) => {
-            eprintln!("[boot] can't open the database: {e}");
+            eprintln!("[boot] can't open the database (DATABASE_URL): {e}");
             std::process::exit(1);
         }
     };
 
     println!("[boot] loading price history…");
     feed::start_feeds(&app).await;
+    history::start_history(&app);
     if !app.cfg.opt_off {
         println!("[boot] loading option chains…");
         options::chains::start_option_feeds(&app).await;
@@ -153,5 +156,6 @@ async fn main() {
     if let Err(e) = serve.await {
         eprintln!("[boot] server error: {e}");
     }
-    feed::save_sim_state(&app);
+    feed::save_sim_state(&app).await;
+    history::flush_all(&app).await;
 }

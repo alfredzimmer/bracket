@@ -12,13 +12,13 @@ use pricing::options::{
 };
 use pricing::types::{Account, Bet, BetKind, BetStatus, LeaderRow, PoolInfo, Side, Venue};
 use rand::RngCore;
-use rusqlite::{Connection, params};
 use serde_json::Value;
+use sqlx::PgConnection;
 
 use crate::app::{App, Shared, now_ms};
 use crate::db::{
-    BetRow, NewBet, UserRow, bet_by_id, bets_where, cents, credit, debit, finish_bet, insert_bet, liability, pool_add,
-    pool_balance, usd, user_by_id,
+    BetRow, DbResult, NewBet, UserRow, bet_by_id, bets_sql, cents, credit, debit, finish_bet, insert_bet, liability,
+    pool_add, pool_balance, usd, user_by_id,
 };
 use crate::error::{ApiResult, http};
 use crate::feed::fetch_price_at;
@@ -35,78 +35,134 @@ fn random_b64(n: usize) -> String {
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b)
 }
 
-pub fn create_user(app: &App) -> ApiResult<UserRow> {
+/// A new anonymous paper account, or one tied to a Supabase Auth user when `auth` is given.
+async fn insert_user(app: &App, auth: Option<(&str, Option<&str>)>) -> DbResult<Option<UserRow>> {
     let mut tag = [0u8; 2];
     rand::rng().fill_bytes(&mut tag);
-    let id = uuid::Uuid::new_v4().to_string();
-    let token = random_b64(24);
-    let name = format!("trader-{:02x}{:02x}", tag[0], tag[1]);
-    let c = app.db.lock();
-    c.execute(
-        "INSERT INTO users (id, token, name, balance, created_at) VALUES (?, ?, ?, ?, ?)",
-        params![id, token, name, cents(app.cfg.start_balance), now_ms()],
-    )?;
-    Ok(user_by_id(&c, &id)?.expect("user just inserted"))
+    sqlx::query_as(
+        "INSERT INTO users (id, token, name, balance, created_at, auth_id, email) VALUES ($1, $2, $3, $4, $5, $6, $7)
+         ON CONFLICT (auth_id) DO NOTHING RETURNING *",
+    )
+    .bind(uuid::Uuid::new_v4().to_string())
+    .bind(random_b64(24))
+    .bind(format!("trader-{:02x}{:02x}", tag[0], tag[1]))
+    .bind(cents(app.cfg.start_balance))
+    .bind(now_ms())
+    .bind(auth.map(|a| a.0))
+    .bind(auth.and_then(|a| a.1))
+    .fetch_optional(&app.db.pool)
+    .await
 }
 
-pub fn account_with(c: &Connection, user_id: &str) -> ApiResult<Account> {
-    let u = user_by_id(c, user_id)?
+pub async fn create_user(app: &App) -> ApiResult<UserRow> {
+    Ok(insert_user(app, None).await?.expect("anonymous insert can't conflict"))
+}
+
+/// The account for a logged-in Supabase user. First login claims the anonymous account the browser was using
+/// (`current`), so its balance and bets carry over; later logins, on any device, return that same account.
+async fn user_by_auth(app: &App, auth_id: &str, email: Option<&str>) -> DbResult<Option<UserRow>> {
+    sqlx::query_as("UPDATE users SET email = COALESCE($2, email) WHERE auth_id = $1 RETURNING *")
+        .bind(auth_id)
+        .bind(email)
+        .fetch_optional(&app.db.pool)
+        .await
+}
+
+pub async fn login(app: &App, auth_id: &str, email: Option<&str>, current: Option<UserRow>) -> ApiResult<UserRow> {
+    if let Some(u) = user_by_auth(app, auth_id, email).await? {
+        return Ok(u);
+    }
+    if let Some(cur) = current {
+        let claimed = sqlx::query_as::<_, UserRow>(
+            "UPDATE users SET auth_id = $1, email = $2 WHERE id = $3 AND auth_id IS NULL RETURNING *",
+        )
+        .bind(auth_id)
+        .bind(email)
+        .bind(&cur.id)
+        .fetch_optional(&app.db.pool)
+        .await;
+        // A unique violation means a parallel login just created this user's account; fall through to find it.
+        if let Ok(Some(u)) = claimed {
+            return Ok(u);
+        }
+    }
+    if let Some(u) = insert_user(app, Some((auth_id, email))).await? {
+        return Ok(u);
+    }
+    user_by_auth(app, auth_id, email)
+        .await?
+        .ok_or_else(|| http(500, "Couldn't open your account. Try logging in again."))
+}
+
+pub async fn account_with(c: &mut PgConnection, user_id: &str) -> ApiResult<Account> {
+    let u = user_by_id(c, user_id)
+        .await?
         .ok_or_else(|| http(401, "Your session has expired. Reload the page to start a new one."))?;
-    let open = bets_where(c, "user_id = ? AND status = 'open' ORDER BY created_at DESC", [user_id])?;
-    let history = bets_where(
-        c,
-        "user_id = ? AND status != 'open' ORDER BY COALESCE(closed_at, expires_at) DESC LIMIT 50",
-        [user_id],
-    )?;
+    let open: Vec<BetRow> = sqlx::query_as(&bets_sql("user_id = $1 AND status = 'open' ORDER BY created_at DESC"))
+        .bind(user_id)
+        .fetch_all(&mut *c)
+        .await?;
+    let history: Vec<BetRow> = sqlx::query_as(&bets_sql(
+        "user_id = $1 AND status != 'open' ORDER BY COALESCE(closed_at, expires_at) DESC LIMIT 50",
+    ))
+    .bind(user_id)
+    .fetch_all(&mut *c)
+    .await?;
     Ok(Account {
         id: u.id.clone(),
         name: u.name.clone(),
+        email: u.email.clone(),
         balance: usd(u.balance),
         open: open.iter().map(BetRow::to_bet).collect(),
         history: history.iter().map(BetRow::to_bet).collect(),
     })
 }
 
-pub fn account(app: &App, user_id: &str) -> ApiResult<Account> {
-    account_with(&app.db.lock(), user_id)
+pub async fn account(app: &App, user_id: &str) -> ApiResult<Account> {
+    account_with(&mut *app.db.conn().await?, user_id).await
 }
 
 /// Back to the starting balance. Open bets are voided without refund; the stake stays in the pool.
-pub fn reset_account(app: &App, user_id: &str) -> ApiResult<()> {
+pub async fn reset_account(app: &App, user_id: &str) -> ApiResult<()> {
     let now = now_ms();
-    app.db.tx(|t| -> ApiResult<()> {
-        t.execute(
-            "UPDATE bets SET status = 'void', returned = 0, closed_at = ? WHERE user_id = ? AND status = 'open'",
-            params![now, user_id],
-        )?;
-        t.execute("UPDATE users SET balance = ? WHERE id = ?", params![cents(app.cfg.start_balance), user_id])?;
-        Ok(())
-    })
+    let mut t = app.db.money_tx().await?;
+    sqlx::query("UPDATE bets SET status = 'void', returned = 0, closed_at = $1 WHERE user_id = $2 AND status = 'open'")
+        .bind(now)
+        .bind(user_id)
+        .execute(&mut *t)
+        .await?;
+    sqlx::query("UPDATE users SET balance = $1 WHERE id = $2")
+        .bind(cents(app.cfg.start_balance))
+        .bind(user_id)
+        .execute(&mut *t)
+        .await?;
+    t.commit().await?;
+    Ok(())
 }
 
-/// 3–20 letters, digits, '-' or '_', unique.
-pub fn rename(app: &App, user_id: &str, name: &str) -> ApiResult<()> {
+/// 3–20 letters, digits, '-' or '_', unique ignoring case.
+pub async fn rename(app: &App, user_id: &str, name: &str) -> ApiResult<()> {
     let name = name.trim();
     let ok = (3..=20).contains(&name.chars().count())
         && name.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_');
     if !ok {
         return Err(http(400, "Names are 3–20 letters, digits, '-' or '_'."));
     }
-    let c = app.db.lock();
-    let taken: bool = c.query_row(
-        "SELECT EXISTS (SELECT 1 FROM users WHERE name = ? COLLATE NOCASE AND id != ?)",
-        params![name, user_id],
-        |r| r.get(0),
-    )?;
+    let taken: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM users WHERE lower(name) = lower($1) AND id != $2)")
+            .bind(name)
+            .bind(user_id)
+            .fetch_one(&app.db.pool)
+            .await?;
     if taken {
         return Err(http(409, "That name is taken."));
     }
-    c.execute("UPDATE users SET name = ? WHERE id = ?", params![name, user_id])?;
+    sqlx::query("UPDATE users SET name = $1 WHERE id = $2").bind(name).bind(user_id).execute(&app.db.pool).await?;
     Ok(())
 }
 
-pub fn pool_info(c: &Connection) -> rusqlite::Result<PoolInfo> {
-    Ok(PoolInfo { balance: usd(pool_balance(c)?), liability: usd(liability(c)?) })
+pub async fn pool_info(c: &mut PgConnection) -> DbResult<PoolInfo> {
+    Ok(PoolInfo { balance: usd(pool_balance(c).await?), liability: usd(liability(c).await?) })
 }
 
 /* ---------- placing and closing ---------- */
@@ -153,8 +209,8 @@ pub fn parse_place(b: &Value) -> ApiResult<PlaceInput> {
 }
 
 /// Pool limits shared by both kinds of bet. Runs inside the placing transaction.
-fn check_pool(app: &App, c: &Connection, stake: i64, payout: i64) -> ApiResult<()> {
-    let pool = pool_balance(c)?;
+async fn check_pool(app: &App, c: &mut PgConnection, stake: i64, payout: i64) -> ApiResult<()> {
+    let pool = pool_balance(c).await?;
     let max_payout = (pool as f64 * app.cfg.max_payout_fraction).floor() as i64;
     if payout > max_payout {
         return Err(http(
@@ -165,7 +221,7 @@ fn check_pool(app: &App, c: &Connection, stake: i64, payout: i64) -> ApiResult<(
             ),
         ));
     }
-    if liability(c)? + payout > pool + stake {
+    if liability(c).await? + payout > pool + stake {
         return Err(http(503, "The pool is fully used right now. Try a smaller bet."));
     }
     Ok(())
@@ -189,26 +245,27 @@ fn live_opt_series(app: &App, sym: &str, expiry: i64, now: i64) -> ApiResult<Liv
     Ok(s)
 }
 
-fn insert_and_hook(app: &App, nb: NewBet) -> ApiResult<Bet> {
-    app.db.tx(|t| -> ApiResult<Bet> {
-        check_pool(app, t, nb.stake, nb.payout)?;
-        if !debit(t, nb.user_id, nb.stake)? {
-            return Err(http(400, "Your stake is more than your available balance."));
-        }
-        pool_add(t, nb.stake)?;
-        let id = insert_bet(t, &nb)?;
-        Ok(bet_by_id(t, id)?.expect("bet just inserted").to_bet())
-    })
+async fn insert_and_hook(app: &App, nb: NewBet<'_>) -> ApiResult<Bet> {
+    let mut t = app.db.money_tx().await?;
+    check_pool(app, &mut t, nb.stake, nb.payout).await?;
+    if !debit(&mut t, nb.user_id, nb.stake).await? {
+        return Err(http(400, "Your stake is more than your available balance."));
+    }
+    pool_add(&mut t, nb.stake).await?;
+    let bet = insert_bet(&mut t, &nb).await?.to_bet();
+    t.commit().await?;
+    Ok(bet)
 }
 
-fn place_opt_bet(app: &App, user_id: &str, inp: &PlaceInput, expiry: i64) -> ApiResult<Bet> {
+async fn place_opt_bet(app: &App, user_id: &str, inp: &PlaceInput, expiry: i64) -> ApiResult<Bet> {
     let now = now_ms();
     let stake = cents(inp.stake);
     if stake < 100 {
         return Err(http(400, "The minimum stake is 1 USDC."));
     }
     let s = live_opt_series(app, &inp.sym, expiry, now)?;
-    let book = book_for(&app.db.lock(), app.cfg.risk_limit, s.venue, &s.sym, s.expiry, &s.curve)?.book;
+    let book =
+        book_for(&mut *app.db.conn().await?, app.cfg.risk_limit, s.venue, &s.sym, s.expiry, &s.curve).await?.book;
     let qt =
         range_quote(&s.curve, Some(&book), inp.side, inp.lo, inp.hi, inp.stake).map_err(|r| http(400, r.reason))?;
     if let Some(m) = inp.min_mult.filter(|m| *m != 0.0)
@@ -239,11 +296,12 @@ fn place_opt_bet(app: &App, user_id: &str, inp: &PlaceInput, expiry: i64) -> Api
             h: qt.hedge,
         },
     )
+    .await
 }
 
-pub fn place_bet(app: &App, user_id: &str, inp: &PlaceInput) -> ApiResult<Bet> {
+pub async fn place_bet(app: &App, user_id: &str, inp: &PlaceInput) -> ApiResult<Bet> {
     if let Some(expiry) = parse_opt_series(&inp.series) {
-        return place_opt_bet(app, user_id, inp, expiry);
+        return place_opt_bet(app, user_id, inp, expiry).await;
     }
     let now = now_ms();
     let m = app.market(&inp.sym).ok_or_else(|| http(400, "Unknown market."))?;
@@ -293,6 +351,7 @@ pub fn place_bet(app: &App, user_id: &str, inp: &PlaceInput) -> ApiResult<Bet> {
             h: None,
         },
     )
+    .await
 }
 
 /// Current value of $1 of this bet's payout: the options market's price for opt bets, the model's for the rest.
@@ -311,9 +370,10 @@ fn live_win_prob(app: &App, b: &BetRow, now: i64) -> f64 {
     win_prob(b.side, m.price(), b.lo, b.hi, sigma(m.cfg.vol, (b.expires_at - now) as f64))
 }
 
-pub fn close_bet(app: &App, user_id: &str, bet_id: i64, min_value: Option<f64>) -> ApiResult<Bet> {
+pub async fn close_bet(app: &App, user_id: &str, bet_id: i64, min_value: Option<f64>) -> ApiResult<Bet> {
     let now = now_ms();
-    let b = bet_by_id(&app.db.lock(), bet_id)?
+    let b = bet_by_id(&mut *app.db.conn().await?, bet_id)
+        .await?
         .filter(|b| b.user_id == user_id)
         .ok_or_else(|| http(404, "Bet not found."))?;
     if b.status != BetStatus::Open {
@@ -345,15 +405,15 @@ pub fn close_bet(app: &App, user_id: &str, bet_id: i64, min_value: Option<f64>) 
     {
         return Err(http(409, format!("The price moved and this bet is now worth {:.2} USDC. Try again.", usd(value))));
     }
-    app.db.tx(|t| -> ApiResult<()> {
-        if !finish_bet(t, b.id, BetStatus::Closed, Some(px), value, now)? {
-            return Err(http(409, "This bet is already closed."));
-        }
-        credit(t, user_id, value)?;
-        pool_add(t, -value)?;
-        Ok(())
-    })?;
-    Ok(bet_by_id(&app.db.lock(), b.id)?.expect("bet exists").to_bet())
+    let mut t = app.db.money_tx().await?;
+    if !finish_bet(&mut t, b.id, BetStatus::Closed, Some(px), value, now).await? {
+        return Err(http(409, "This bet is already closed."));
+    }
+    credit(&mut t, user_id, value).await?;
+    pool_add(&mut t, -value).await?;
+    let bet = bet_by_id(&mut t, b.id).await?.expect("bet exists").to_bet();
+    t.commit().await?;
+    Ok(bet)
 }
 
 /* ---------- settlement ---------- */
@@ -369,25 +429,23 @@ pub struct Settler {
     last_lookup: Mutex<HashMap<String, i64>>,
 }
 
-fn settlement_price(app: &Shared, st: &Settler, sym: &str, expires_at: i64, now: i64) -> rusqlite::Result<Option<Px>> {
-    let c = app.db.lock();
-    let saved: Option<f64> = c
-        .query_row("SELECT price FROM settlements WHERE sym = ? AND expires_at = ?", params![sym, expires_at], |r| {
-            r.get(0)
-        })
-        .ok();
+const SAVE_SETTLEMENT: &str =
+    "INSERT INTO settlements (sym, expires_at, price) VALUES ($1, $2, $3) ON CONFLICT (sym, expires_at) DO NOTHING";
+
+async fn settlement_price(app: &Shared, st: &Settler, sym: &str, expires_at: i64, now: i64) -> DbResult<Option<Px>> {
+    let saved: Option<f64> = sqlx::query_scalar("SELECT price FROM settlements WHERE sym = $1 AND expires_at = $2")
+        .bind(sym)
+        .bind(expires_at)
+        .fetch_optional(&app.db.pool)
+        .await?;
     if let Some(p) = saved {
         return Ok(Some(Px::Price(p)));
     }
     let Some(m) = app.market(sym).cloned() else { return Ok(Some(Px::Void)) };
     if let Some(p) = m.price_at(expires_at) {
-        c.execute(
-            "INSERT OR IGNORE INTO settlements (sym, expires_at, price) VALUES (?, ?, ?)",
-            params![sym, expires_at, p],
-        )?;
+        sqlx::query(SAVE_SETTLEMENT).bind(sym).bind(expires_at).bind(p).execute(&app.db.pool).await?;
         return Ok(Some(Px::Price(p)));
     }
-    drop(c);
     // No tick since expiry in memory. Live markets can look it up; otherwise wait, then refund.
     let key = format!("{sym}:{expires_at}");
     if m.source() != pricing::types::PriceSource::Sim
@@ -397,10 +455,7 @@ fn settlement_price(app: &Shared, st: &Settler, sym: &str, expires_at: i64, now:
         let (app, sym) = (app.clone(), sym.to_string());
         tokio::spawn(async move {
             if let Some(p) = fetch_price_at(&app, &m, expires_at).await {
-                let _ = app.db.lock().execute(
-                    "INSERT OR IGNORE INTO settlements (sym, expires_at, price) VALUES (?, ?, ?)",
-                    params![sym, expires_at, p],
-                );
+                let _ = sqlx::query(SAVE_SETTLEMENT).bind(&sym).bind(expires_at).bind(p).execute(&app.db.pool).await;
             }
             tokio::time::sleep(std::time::Duration::from_secs(30)).await;
             app.settler.fetching.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
@@ -410,18 +465,23 @@ fn settlement_price(app: &Shared, st: &Settler, sym: &str, expires_at: i64, now:
 }
 
 /// Venue-published settlement price for an options-backed series, fetched in the background until it appears.
-fn opt_settlement_price(app: &Shared, st: &Settler, venue: Venue, sym: &str, expires_at: i64, now: i64) -> Option<Px> {
-    let saved: Option<f64> = app
-        .db
-        .lock()
-        .query_row(
-            "SELECT price FROM opt_settlements WHERE venue = ? AND sym = ? AND expires_at = ?",
-            params![venue.as_str(), sym, expires_at],
-            |r| r.get(0),
-        )
-        .ok();
+async fn opt_settlement_price(
+    app: &Shared,
+    st: &Settler,
+    venue: Venue,
+    sym: &str,
+    expires_at: i64,
+    now: i64,
+) -> DbResult<Option<Px>> {
+    let saved: Option<f64> =
+        sqlx::query_scalar("SELECT price FROM opt_settlements WHERE venue = $1 AND sym = $2 AND expires_at = $3")
+            .bind(venue.as_str())
+            .bind(sym)
+            .bind(expires_at)
+            .fetch_optional(&app.db.pool)
+            .await?;
     if let Some(p) = saved {
-        return Some(Px::Price(p));
+        return Ok(Some(Px::Price(p)));
     }
     let due = {
         let mut last = st.last_lookup.lock().unwrap_or_else(|e| e.into_inner());
@@ -436,25 +496,30 @@ fn opt_settlement_price(app: &Shared, st: &Settler, venue: Venue, sym: &str, exp
         tokio::spawn(async move {
             match derive_settlements(&app, &sym).await {
                 Ok(prices) => {
-                    let c = app.db.lock();
                     for (exp, price) in prices.into_iter().filter(|(_, p)| *p > 0.0) {
-                        let _ = c.execute(
-                            "INSERT OR IGNORE INTO opt_settlements (venue, sym, expires_at, price) VALUES (?, ?, ?, ?)",
-                            params![venue.as_str(), sym, exp, price],
-                        );
+                        let _ = sqlx::query(
+                            "INSERT INTO opt_settlements (venue, sym, expires_at, price) VALUES ($1, $2, $3, $4)
+                             ON CONFLICT (venue, sym, expires_at) DO NOTHING",
+                        )
+                        .bind(venue.as_str())
+                        .bind(&sym)
+                        .bind(exp)
+                        .bind(price)
+                        .execute(&app.db.pool)
+                        .await;
                     }
                 }
                 Err(e) => eprintln!("[settle] Derive {sym} settlement lookup failed: {e}"),
             }
         });
     }
-    (now - expires_at > app.cfg.opt_void_after_ms).then_some(Px::Void)
+    Ok((now - expires_at > app.cfg.opt_void_after_ms).then_some(Px::Void))
 }
 
-fn void_bet(c: &Connection, b: &BetRow, now: i64) -> rusqlite::Result<()> {
-    if finish_bet(c, b.id, BetStatus::Void, None, b.stake, now)? {
-        credit(c, &b.user_id, b.stake)?;
-        pool_add(c, -b.stake)?;
+async fn void_bet(c: &mut PgConnection, b: &BetRow, now: i64) -> DbResult<()> {
+    if finish_bet(c, b.id, BetStatus::Void, None, b.stake, now).await? {
+        credit(c, &b.user_id, b.stake).await?;
+        pool_add(c, -b.stake).await?;
     }
     Ok(())
 }
@@ -465,37 +530,36 @@ fn iso(ms: i64) -> String {
         .unwrap_or_default()
 }
 
-fn settle_opt_due(app: &Shared, st: &Settler, now: i64) -> rusqlite::Result<()> {
-    let mut due: Vec<(String, i64)> = {
-        let c = app.db.lock();
-        let mut v: Vec<(String, i64)> = c
-            .prepare_cached(
-                "SELECT DISTINCT sym, expires_at FROM bets WHERE status = 'open' AND kind = 'opt' AND expires_at <= ?",
-            )?
-            .query_map([now], |r| Ok((r.get(0)?, r.get(1)?)))?
-            .collect::<Result<_, _>>()?;
-        // A series whose bets were all closed early can still hold shadow hedges that need settling.
-        let held: Vec<(String, i64)> = c
-            .prepare_cached("SELECT DISTINCT sym, expiry FROM shadow_positions WHERE expiry <= ?")?
-            .query_map([now], |r| Ok((r.get(0)?, r.get(1)?)))?
-            .collect::<Result<_, _>>()?;
-        v.extend(held.into_iter().filter(|(s, _)| asset_by_sym(s).is_some_and(|a| a.opt.is_some())));
-        v
-    };
+async fn settle_opt_due(app: &Shared, st: &Settler, now: i64) -> DbResult<()> {
+    let mut due: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT DISTINCT sym, expires_at FROM bets WHERE status = 'open' AND kind = 'opt' AND expires_at <= $1",
+    )
+    .bind(now)
+    .fetch_all(&app.db.pool)
+    .await?;
+    // A series whose bets were all closed early can still hold shadow hedges that need settling.
+    let held: Vec<(String, i64)> =
+        sqlx::query_as("SELECT DISTINCT sym, expiry FROM shadow_positions WHERE expiry <= $1")
+            .bind(now)
+            .fetch_all(&app.db.pool)
+            .await?;
+    due.extend(held.into_iter().filter(|(s, _)| asset_by_sym(s).is_some_and(|a| a.opt.is_some())));
     due.sort();
     due.dedup();
     for (sym, expires_at) in due {
         let Some(venue) = asset_by_sym(&sym).and_then(|a| a.opt) else { continue };
-        let Some(px) = opt_settlement_price(app, st, venue, &sym, expires_at, now) else { continue };
-        let bets = bets_where(
-            &app.db.lock(),
-            "status = 'open' AND kind = 'opt' AND sym = ? AND expires_at = ?",
-            params![sym, expires_at],
-        )?;
-        app.db.tx(|t| -> rusqlite::Result<()> {
+        let Some(px) = opt_settlement_price(app, st, venue, &sym, expires_at, now).await? else { continue };
+        let mut t = app.db.money_tx().await?;
+        let bets: Vec<BetRow> =
+            sqlx::query_as(&bets_sql("status = 'open' AND kind = 'opt' AND sym = $1 AND expires_at = $2 ORDER BY id"))
+                .bind(&sym)
+                .bind(expires_at)
+                .fetch_all(&mut *t)
+                .await?;
+        {
             for b in &bets {
                 let Px::Price(price) = px else {
-                    void_bet(t, b, now)?;
+                    void_bet(&mut t, b, now).await?;
                     continue;
                 };
                 let frac = side_fraction(b.side, b.lo, b.hi, b.wl, b.wh, price);
@@ -507,16 +571,17 @@ fn settle_opt_due(app: &Shared, st: &Settler, now: i64) -> rusqlite::Result<()> 
                 } else {
                     BetStatus::Partial
                 };
-                if finish_bet(t, b.id, status, Some(price), ret, now)? && ret > 0 {
-                    credit(t, &b.user_id, ret)?;
-                    pool_add(t, -ret)?;
+                if finish_bet(&mut t, b.id, status, Some(price), ret, now).await? && ret > 0 {
+                    credit(&mut t, &b.user_id, ret).await?;
+                    pool_add(&mut t, -ret).await?;
                 }
             }
             match px {
-                Px::Price(price) => settle_shadow(t, venue, &sym, expires_at, price, now),
-                Px::Void => clear_shadow(t, venue, &sym, expires_at),
+                Px::Price(price) => settle_shadow(&mut t, venue, &sym, expires_at, price, now).await?,
+                Px::Void => clear_shadow(&mut t, venue, &sym, expires_at).await?,
             }
-        })?;
+        }
+        t.commit().await?;
         for id in bets.iter().map(|b| &b.user_id).collect::<HashSet<_>>() {
             app.notify_account(id);
         }
@@ -529,39 +594,38 @@ fn settle_opt_due(app: &Shared, st: &Settler, now: i64) -> rusqlite::Result<()> 
     Ok(())
 }
 
-pub fn settle_due(app: &Shared, now: i64) -> rusqlite::Result<()> {
+pub async fn settle_due(app: &Shared, now: i64) -> DbResult<()> {
     let st = &app.settler;
-    settle_opt_due(app, st, now)?;
-    let due: Vec<(String, i64)> = app
-        .db
-        .lock()
-        .prepare_cached(
-            "SELECT DISTINCT sym, expires_at FROM bets WHERE status = 'open' AND kind = 'model' AND expires_at <= ?",
-        )?
-        .query_map([now], |r| Ok((r.get(0)?, r.get(1)?)))?
-        .collect::<Result<_, _>>()?;
+    settle_opt_due(app, st, now).await?;
+    let due: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT DISTINCT sym, expires_at FROM bets WHERE status = 'open' AND kind = 'model' AND expires_at <= $1",
+    )
+    .bind(now)
+    .fetch_all(&app.db.pool)
+    .await?;
     for (sym, expires_at) in due {
-        let Some(px) = settlement_price(app, st, &sym, expires_at, now)? else { continue };
-        let bets = bets_where(
-            &app.db.lock(),
-            "status = 'open' AND kind = 'model' AND sym = ? AND expires_at = ?",
-            params![sym, expires_at],
-        )?;
-        app.db.tx(|t| -> rusqlite::Result<()> {
-            for b in &bets {
-                let Px::Price(price) = px else {
-                    void_bet(t, b, now)?;
-                    continue;
-                };
-                let won = is_win(b.side, b.lo, b.hi, price);
-                let (status, ret) = if won { (BetStatus::Won, b.payout) } else { (BetStatus::Lost, 0) };
-                if finish_bet(t, b.id, status, Some(price), ret, now)? && won {
-                    credit(t, &b.user_id, ret)?;
-                    pool_add(t, -ret)?;
-                }
+        let Some(px) = settlement_price(app, st, &sym, expires_at, now).await? else { continue };
+        let mut t = app.db.money_tx().await?;
+        let bets: Vec<BetRow> = sqlx::query_as(&bets_sql(
+            "status = 'open' AND kind = 'model' AND sym = $1 AND expires_at = $2 ORDER BY id",
+        ))
+        .bind(&sym)
+        .bind(expires_at)
+        .fetch_all(&mut *t)
+        .await?;
+        for b in &bets {
+            let Px::Price(price) = px else {
+                void_bet(&mut t, b, now).await?;
+                continue;
+            };
+            let won = is_win(b.side, b.lo, b.hi, price);
+            let (status, ret) = if won { (BetStatus::Won, b.payout) } else { (BetStatus::Lost, 0) };
+            if finish_bet(&mut t, b.id, status, Some(price), ret, now).await? && won {
+                credit(&mut t, &b.user_id, ret).await?;
+                pool_add(&mut t, -ret).await?;
             }
-            Ok(())
-        })?;
+        }
+        t.commit().await?;
         for id in bets.iter().map(|b| &b.user_id).collect::<HashSet<_>>() {
             app.notify_account(id);
         }
@@ -576,22 +640,20 @@ pub fn settle_due(app: &Shared, now: i64) -> rusqlite::Result<()> {
 
 /* ---------- leaderboard ---------- */
 
-pub fn leaderboard(app: &App, you: Option<&str>) -> ApiResult<Vec<LeaderRow>> {
+pub async fn leaderboard(app: &App, you: Option<&str>) -> ApiResult<Vec<LeaderRow>> {
     let now = now_ms();
-    let c = app.db.lock();
-    let open = bets_where(&c, "status = 'open'", [])?;
+    let open: Vec<BetRow> = sqlx::query_as(&bets_sql("status = 'open'")).fetch_all(&app.db.pool).await?;
     let mut open_value: HashMap<&str, (f64, u32)> = HashMap::new();
     for b in &open {
         let e = open_value.entry(&b.user_id).or_default();
         e.0 += b.payout as f64 * live_win_prob(app, b, now);
         e.1 += 1;
     }
-    let users: Vec<(String, String, i64)> = c
-        .prepare_cached(
-            "SELECT u.id, u.name, u.balance FROM users u WHERE EXISTS (SELECT 1 FROM bets b WHERE b.user_id = u.id)",
-        )?
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-        .collect::<Result<_, _>>()?;
+    let users: Vec<(String, String, i64)> = sqlx::query_as(
+        "SELECT u.id, u.name, u.balance FROM users u WHERE EXISTS (SELECT 1 FROM bets b WHERE b.user_id = u.id)",
+    )
+    .fetch_all(&app.db.pool)
+    .await?;
     let mut rows: Vec<LeaderRow> = users
         .into_iter()
         .map(|(id, name, balance)| {
@@ -606,15 +668,21 @@ pub fn leaderboard(app: &App, you: Option<&str>) -> ApiResult<Vec<LeaderRow>> {
 }
 
 /// Recent bets from everyone, for the tape.
-pub fn recent(c: &Connection) -> rusqlite::Result<Vec<Value>> {
-    c.prepare_cached("SELECT b.id, b.sym, b.side, b.lo, b.hi, b.mult, b.stake, b.kind, b.created_at, u.name FROM bets b JOIN users u ON u.id = b.user_id ORDER BY b.id DESC LIMIT 24")?
-        .query_map([], |r| {
-            Ok(serde_json::json!({
-                "id": r.get::<_, i64>(0)?, "sym": r.get::<_, String>(1)?, "side": r.get::<_, String>(2)?,
-                "lo": r.get::<_, f64>(3)?, "hi": r.get::<_, f64>(4)?, "mult": r.get::<_, f64>(5)?,
-                "stake": usd(r.get::<_, i64>(6)?), "kind": r.get::<_, String>(7)?, "t": r.get::<_, i64>(8)?,
-                "name": r.get::<_, String>(9)?,
-            }))
-        })?
-        .collect()
+pub async fn recent(app: &App) -> DbResult<Vec<Value>> {
+    type Row = (i64, String, String, f64, f64, f64, i64, String, i64, String);
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT b.id, b.sym, b.side, b.lo, b.hi, b.mult, b.stake, b.kind, b.created_at, u.name
+         FROM bets b JOIN users u ON u.id = b.user_id ORDER BY b.id DESC LIMIT 24",
+    )
+    .fetch_all(&app.db.pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, sym, side, lo, hi, mult, stake, kind, t, name)| {
+            serde_json::json!({
+                "id": id, "sym": sym, "side": side, "lo": lo, "hi": hi, "mult": mult,
+                "stake": usd(stake), "kind": kind, "t": t, "name": name,
+            })
+        })
+        .collect())
 }

@@ -10,16 +10,15 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use pricing::types::Venue;
-use rusqlite::{Connection, params};
+use sqlx::PgConnection;
 
 use super::book::{
-    BookDetail, ShadowRow, StrikeKey, book_for, kf, series_bets, series_fees, series_positions, target_calls,
-    unit_payoff,
+    BookDetail, ShadowRow, StrikeKey, book_for, kf, series_fees, series_positions, target_calls, unit_payoff,
 };
 use super::chains::{LiveSeries, live_series};
 use super::exec::{InstType, PERP_FEE, base_fee, fee_per_contract, instrument_name, otm_type, perp_name, quote_at};
 use crate::app::{App, Shared, now_ms};
-use crate::db::{bets_where, usd};
+use crate::db::{BetRow, DbResult, bets_sql, usd};
 
 const MIN_GAP_MS: i64 = 60_000;
 
@@ -128,9 +127,9 @@ fn worst_after(d: &BookDetail, trades: &[Trade]) -> f64 {
     w - cash
 }
 
-fn hedge_series(app: &App, c: &mut Connection, s: &LiveSeries, now: i64, d: &BookDetail) -> rusqlite::Result<()> {
-    let positions = series_positions(c, s.venue, &s.sym, s.expiry)?;
-    let target = target_calls(&series_bets(c, &s.sym, s.expiry)?);
+async fn hedge_series(app: &App, s: &LiveSeries, now: i64, d: &BookDetail) -> DbResult<()> {
+    let positions = &d.positions;
+    let target = target_calls(&d.bets);
     let mut held: BTreeMap<StrikeKey, f64> = BTreeMap::new();
     for p in positions.iter().filter(|p| p.kind != InstType::Perp) {
         *held.entry(p.strike.to_bits()).or_default() += p.qty;
@@ -147,7 +146,7 @@ fn hedge_series(app: &App, c: &mut Connection, s: &LiveSeries, now: i64, d: &Boo
                 (k, h + f * (target.get(&k).copied().unwrap_or(0.0) - h))
             })
             .collect();
-        let (trades, skipped) = plan(s, &positions, &partial);
+        let (trades, skipped) = plan(s, positions, &partial);
         let worst = worst_after(d, &trades);
         let cost = trades.iter().fold(0.0, |a, t| a + (t.price - t.mark) * t.qty + t.fee);
         if !trades.is_empty() && worst + cost < best_worst + best_cost - 1.0 {
@@ -167,19 +166,39 @@ fn hedge_series(app: &App, c: &mut Connection, s: &LiveSeries, now: i64, d: &Boo
         "{why}; hedged {}% of the way to target → {best_worst:.0} for {best_cost:.0} in spread + fees",
         best_f * 100.0
     );
-    let t = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let mut t = app.db.pool.begin().await?;
     for tr in &best_trades {
-        t.prepare_cached(
-            "INSERT INTO shadow_positions (venue, sym, expiry, instrument, type, strike, qty, cost) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-             ON CONFLICT (venue, sym, expiry, instrument) DO UPDATE SET qty = qty + excluded.qty, cost = cost + excluded.cost",
-        )?
-        .execute(params![s.venue.as_str(), s.sym, s.expiry, tr.instrument, tr.kind.as_str(), tr.k, tr.qty, tr.qty * tr.price])?;
-        t.prepare_cached(
-            "INSERT INTO shadow_fills (t, venue, sym, expiry, instrument, qty, price, mark, fee, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        )?
-        .execute(params![now, s.venue.as_str(), s.sym, s.expiry, tr.instrument, tr.qty, tr.price, tr.mark, tr.fee, reason])?;
+        sqlx::query(
+            "INSERT INTO shadow_positions AS p (venue, sym, expiry, instrument, type, strike, qty, cost) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+             ON CONFLICT (venue, sym, expiry, instrument) DO UPDATE SET qty = p.qty + excluded.qty, cost = p.cost + excluded.cost",
+        )
+        .bind(s.venue.as_str())
+        .bind(&s.sym)
+        .bind(s.expiry)
+        .bind(&tr.instrument)
+        .bind(tr.kind.as_str())
+        .bind(tr.k)
+        .bind(tr.qty)
+        .bind(tr.qty * tr.price)
+        .execute(&mut *t)
+        .await?;
+        sqlx::query(
+            "INSERT INTO shadow_fills (t, venue, sym, expiry, instrument, qty, price, mark, fee, note) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+        )
+        .bind(now)
+        .bind(s.venue.as_str())
+        .bind(&s.sym)
+        .bind(s.expiry)
+        .bind(&tr.instrument)
+        .bind(tr.qty)
+        .bind(tr.price)
+        .bind(tr.mark)
+        .bind(tr.fee)
+        .bind(&reason)
+        .execute(&mut *t)
+        .await?;
     }
-    t.commit()?;
+    t.commit().await?;
     let skipped =
         if best_skipped.is_empty() { String::new() } else { format!(", skipped {}", best_skipped.join("; ")) };
     println!("[hedger] {} {}: {} shadow fill(s) ({reason}){skipped}", s.sym, when(s.expiry), best_trades.len());
@@ -188,7 +207,7 @@ fn hedge_series(app: &App, c: &mut Connection, s: &LiveSeries, now: i64, d: &Boo
 
 static LAST_HEDGE: Mutex<Option<HashMap<String, i64>>> = Mutex::new(None);
 
-pub fn hedge_once(app: &App, now: i64) -> rusqlite::Result<()> {
+pub async fn hedge_once(app: &App, now: i64) -> DbResult<()> {
     for s in live_series(app, now) {
         if !s.open {
             continue;
@@ -201,13 +220,12 @@ pub fn hedge_once(app: &App, now: i64) -> rusqlite::Result<()> {
                 continue;
             }
         }
-        let mut c = app.db.lock();
-        let d = book_for(&c, app.cfg.risk_limit, s.venue, &s.sym, s.expiry, &s.curve)?;
+        let d = book_for(&mut *app.db.conn().await?, app.cfg.risk_limit, s.venue, &s.sym, s.expiry, &s.curve).await?;
         if d.worst_hedged <= app.cfg.risk_limit {
             continue;
         }
         LAST_HEDGE.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(key, now);
-        hedge_series(app, &mut c, &s, now, &d)?;
+        hedge_series(app, &s, now, &d).await?;
     }
     Ok(())
 }
@@ -219,7 +237,7 @@ pub fn start_hedger(app: &Shared) {
         iv.tick().await;
         loop {
             iv.tick().await;
-            if let Err(e) = hedge_once(&app, now_ms()) {
+            if let Err(e) = hedge_once(&app, now_ms()).await {
                 eprintln!("[hedger] {e}");
             }
         }
@@ -228,41 +246,50 @@ pub fn start_hedger(app: &Shared) {
 
 /// Called once a series has settled: books what the hedge paid against what the bets paid, then clears the
 /// positions. Runs inside the settlement transaction.
-pub fn settle_shadow(
-    c: &Connection,
+pub async fn settle_shadow(
+    c: &mut PgConnection,
     venue: Venue,
     sym: &str,
     expiry: i64,
     price: f64,
     now: i64,
-) -> rusqlite::Result<()> {
-    let positions = series_positions(c, venue, sym, expiry)?;
-    let all = bets_where(c, "kind = 'opt' AND sym = ? AND expires_at = ?", params![sym, expiry])?;
-    let (fee, _) = series_fees(c, venue, sym, expiry)?;
-    c.prepare_cached(
-        "INSERT OR REPLACE INTO shadow_results (venue, sym, expiry, settle_price, bets, stakes, paid_out, hedge_payoff, hedge_cost, hedge_fees, t)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-    )?
-    .execute(params![
-        venue.as_str(),
-        sym,
-        expiry,
-        price,
-        all.len() as i64,
-        all.iter().fold(0.0, |a, b| a + usd(b.stake)),
-        all.iter().fold(0.0, |a, b| a + usd(b.returned.unwrap_or(0))),
-        positions.iter().fold(0.0, |a, p| a + p.qty * unit_payoff(p.kind, p.strike, price)),
-        positions.iter().fold(0.0, |a, p| a + p.cost),
-        fee,
-        now
-    ])?;
-    clear_shadow(c, venue, sym, expiry)
+) -> DbResult<()> {
+    let positions = series_positions(c, venue, sym, expiry).await?;
+    let all: Vec<BetRow> = sqlx::query_as(&bets_sql("kind = 'opt' AND sym = $1 AND expires_at = $2"))
+        .bind(sym)
+        .bind(expiry)
+        .fetch_all(&mut *c)
+        .await?;
+    let (fee, _) = series_fees(c, venue, sym, expiry).await?;
+    sqlx::query(
+        "INSERT INTO shadow_results (venue, sym, expiry, settle_price, bets, stakes, paid_out, hedge_payoff, hedge_cost, hedge_fees, t)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+         ON CONFLICT (venue, sym, expiry) DO UPDATE SET settle_price = excluded.settle_price, bets = excluded.bets,
+           stakes = excluded.stakes, paid_out = excluded.paid_out, hedge_payoff = excluded.hedge_payoff,
+           hedge_cost = excluded.hedge_cost, hedge_fees = excluded.hedge_fees, t = excluded.t",
+    )
+    .bind(venue.as_str())
+    .bind(sym)
+    .bind(expiry)
+    .bind(price)
+    .bind(all.len() as i64)
+    .bind(all.iter().fold(0.0, |a, b| a + usd(b.stake)))
+    .bind(all.iter().fold(0.0, |a, b| a + usd(b.returned.unwrap_or(0))))
+    .bind(positions.iter().fold(0.0, |a, p| a + p.qty * unit_payoff(p.kind, p.strike, price)))
+    .bind(positions.iter().fold(0.0, |a, p| a + p.cost))
+    .bind(fee)
+    .bind(now)
+    .execute(&mut *c)
+    .await?;
+    clear_shadow(c, venue, sym, expiry).await
 }
 
-pub fn clear_shadow(c: &Connection, venue: Venue, sym: &str, expiry: i64) -> rusqlite::Result<()> {
-    c.execute(
-        "DELETE FROM shadow_positions WHERE venue = ? AND sym = ? AND expiry = ?",
-        params![venue.as_str(), sym, expiry],
-    )?;
+pub async fn clear_shadow(c: &mut PgConnection, venue: Venue, sym: &str, expiry: i64) -> DbResult<()> {
+    sqlx::query("DELETE FROM shadow_positions WHERE venue = $1 AND sym = $2 AND expiry = $3")
+        .bind(venue.as_str())
+        .bind(sym)
+        .bind(expiry)
+        .execute(c)
+        .await?;
     Ok(())
 }

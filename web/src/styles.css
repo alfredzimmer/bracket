@@ -431,3 +431,18 @@ table.chain td.strike { font-weight: 600; background: var(--panel); }
 table.chain tr.itm td:nth-child(-n+4) { background: color-mix(in srgb, var(--accent) 5%, transparent); }
 table.chain tr.atm td { border-top: 1px solid var(--accent); border-bottom: 1px solid var(--accent); }
 table.chain td { padding-top: 5px; padding-bottom: 5px; }
+
+/* Login menu in the top bar */
+.acct { position: relative; }
+.acct > .ghost { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.acct-pop { position: absolute; right: 0; top: calc(100% + 6px); z-index: 20; width: 290px; padding: 14px; display: flex; flex-direction: column; gap: 10px;
+  background: var(--card); border: 1px solid var(--line-strong); border-radius: 6px; box-shadow: 0 8px 24px rgba(22, 25, 29, .12); }
+.acct-pop p { margin: 0; font-size: 12px; line-height: 1.5; }
+.acct-pop form { display: flex; flex-direction: column; gap: 8px; }
+.acct-pop input { border: 1px solid var(--line-strong); border-radius: 3px; padding: 7px 8px; background: var(--bg); }
+.acct-pop input:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+.acct-pop .ghost.wide { width: 100%; padding: 7px 10px; }
+.acct-pop .err { margin: 0; min-height: 0; }
+
+/* Back-to-now control while the chart is scrolled into history */
+.chart-h .live-btn { margin-left: auto; }

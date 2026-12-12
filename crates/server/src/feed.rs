@@ -155,20 +155,23 @@ fn start_sim(m: Arc<Market>, price: f64) {
     });
 }
 
-pub fn save_sim_state(app: &App) {
+pub async fn save_sim_state(app: &App) {
     let now = now_ms();
-    let c = app.db.lock();
     for m in &app.markets {
         let (src, price) = {
             let s = m.lock();
             (s.source, s.price)
         };
         if src == PriceSource::Sim && price > 0.0 {
-            let _ = c.execute(
-                "INSERT INTO sim_state (sym, price, updated_at) VALUES (?, ?, ?)
+            let _ = sqlx::query(
+                "INSERT INTO sim_state (sym, price, updated_at) VALUES ($1, $2, $3)
                  ON CONFLICT (sym) DO UPDATE SET price = excluded.price, updated_at = excluded.updated_at",
-                rusqlite::params![m.cfg.sym, price, now],
-            );
+            )
+            .bind(m.cfg.sym)
+            .bind(price)
+            .bind(now)
+            .execute(&app.db.pool)
+            .await;
         }
     }
 }
@@ -388,6 +391,31 @@ async fn run_hl(live: Vec<Arc<Market>>) {
     }
 }
 
+/// Candles of `gran` seconds starting in [start, end) (Unix seconds) from the market's venue, oldest first. At most
+/// 300 per call for Coinbase; Hyperliquid only keeps the latest 5000 of each size.
+pub async fn venue_candles(app: &App, m: &Market, gran: i64, start: i64, end: i64) -> anyhow_lite::Result<Vec<Candle>> {
+    let rows = match m.source() {
+        PriceSource::Coinbase => {
+            let q = format!("granularity={gran}&start={}&end={}", iso(start * 1000), iso((end - gran) * 1000));
+            coinbase_candles(app, m.cfg.product.unwrap_or_default(), &q).await?
+        }
+        PriceSource::Hyperliquid => {
+            let coin = m.cfg.product.unwrap_or_default();
+            let (iv, roll) = match gran {
+                60 => ("1m", false),
+                300 => ("5m", false),
+                900 => ("15m", false),
+                3600 => ("1h", false),
+                _ => ("1h", true),
+            };
+            let rows = hl_candles(app, coin, iv, start * 1000, end * 1000 - 1).await?;
+            if roll { roll_up(&rows, gran) } else { rows }
+        }
+        PriceSource::Sim => Vec::new(),
+    };
+    Ok(rows.into_iter().filter(|c| c.t >= start && c.t < end && c.c > 0.0).collect())
+}
+
 /// Look up a settlement price after downtime, for markets that have a history API.
 pub async fn fetch_price_at(app: &App, m: &Market, ts: i64) -> Option<f64> {
     match m.source() {
@@ -426,8 +454,12 @@ pub async fn start_feeds(app: &Shared) {
             }
             continue;
         }
-        let saved: Option<f64> =
-            app.db.lock().query_row("SELECT price FROM sim_state WHERE sym = ?", [m.cfg.sym], |r| r.get(0)).ok();
+        let saved: Option<f64> = sqlx::query_scalar("SELECT price FROM sim_state WHERE sym = $1")
+            .bind(m.cfg.sym)
+            .fetch_optional(&app.db.pool)
+            .await
+            .ok()
+            .flatten();
         start_sim(m.clone(), saved.unwrap_or(m.cfg.seed));
     }
     if !coinbase.is_empty() {
@@ -441,7 +473,7 @@ pub async fn start_feeds(app: &Shared) {
         let mut iv = tokio::time::interval(Duration::from_secs(10));
         loop {
             iv.tick().await;
-            save_sim_state(&app);
+            save_sim_state(&app).await;
         }
     });
 }

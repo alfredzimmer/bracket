@@ -115,6 +115,8 @@ pub struct Bet {
 pub struct Account {
     pub id: String,
     pub name: String,
+    /// Email of the Supabase login that owns this account; null while it's anonymous.
+    pub email: Option<String>,
     pub balance: f64,
     pub open: Vec<Bet>,
     pub history: Vec<Bet>,

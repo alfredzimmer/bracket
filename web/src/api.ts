@@ -1,4 +1,5 @@
 import type { Account, Bet, Candle, CurvesEvent, LeaderRow, MarketsResponse, Side } from './types.ts';
+import { type AuthConfig, authCallback } from './auth.ts';
 
 const TOKEN_KEY = 'bracket.token';
 
@@ -44,9 +45,18 @@ export interface PerpData {
   bids: BookLevel[]; asks: BookLevel[];
 }
 
+function setToken(t: string | null) {
+  token = t;
+  try { t ? localStorage.setItem(TOKEN_KEY, t) : localStorage.removeItem(TOKEN_KEY); } catch {}
+}
+
+let authConfig: Promise<AuthConfig> | null = null;
+
 export const api = {
   markets: () => call<MarketsResponse>('GET', '/api/markets'),
-  candles: (sym: string, gran: number) => call<Candle[]>('GET', `/api/candles?sym=${sym}&gran=${gran}`),
+  /** The latest candles, or with `before` (Unix seconds) the page of older ones that ends there. */
+  candles: (sym: string, gran: number, before?: number) =>
+    call<Candle[]>('GET', `/api/candles?sym=${sym}&gran=${gran}${before == null ? '' : `&before=${before}`}`),
   me: () => call<Account>('GET', '/api/me'),
   reset: () => call<Account>('POST', '/api/me/reset'),
   place: (body: PlaceBody) => call<{ bet: Bet; account: Account }>('POST', '/api/bets', body),
@@ -59,21 +69,52 @@ export const api = {
   rename: (name: string) => call<Account>('POST', '/api/me/name', { name }),
   streamUrl: () => `${API_BASE}/api/stream${token ? `?token=${encodeURIComponent(token)}` : ''}`,
 
-  /** Resume the saved paper account, or open a new one. */
-  async session(): Promise<Account> {
-    if (token) {
-      try {
-        return await api.me();
-      } catch (e) {
-        if (!(e instanceof ApiError && e.status === 401)) throw e;
-      }
-    }
-    const r = await call<{ token: string; account: Account }>('POST', '/api/session');
-    token = r.token;
-    try { localStorage.setItem(TOKEN_KEY, r.token); } catch {}
+  /** Whether this server has Supabase logins, and the public settings to use them. Cached. */
+  authConfig: () => (authConfig ??= call<AuthConfig>('GET', '/api/auth/config').catch(e => { authConfig = null; throw e; })),
+
+  /** Trades a Supabase access token for the account's Bracket token. Claims the current anonymous account on first login. */
+  async login(accessToken: string): Promise<Account> {
+    const r = await call<{ token: string; account: Account }>('POST', '/api/auth/login', { accessToken });
+    setToken(r.token);
     return r.account;
   },
+
+  /** Forget the logged-in account on this device and start a fresh anonymous one. */
+  async logout(): Promise<Account> {
+    setToken(null);
+    return api.session();
+  },
+
+  /** Finish a login redirect if there is one, else resume the saved paper account, or open a new one. Calls made
+   *  while one is running share it, so a login is never raced by a plain resume. */
+  session(): Promise<Account> {
+    return (sessionP ??= openSession().finally(() => { sessionP = null; }));
+  },
 };
+
+let sessionP: Promise<Account> | null = null;
+
+async function openSession(): Promise<Account> {
+  const pending = authCallback.accessToken;
+  if (pending) {
+    authCallback.accessToken = undefined;
+    try {
+      return await api.login(pending);
+    } catch (e) {
+      authCallback.error = (e as Error).message;
+    }
+  }
+  if (token) {
+    try {
+      return await api.me();
+    } catch (e) {
+      if (!(e instanceof ApiError && e.status === 401)) throw e;
+    }
+  }
+  const r = await call<{ token: string; account: Account }>('POST', '/api/session');
+  setToken(r.token);
+  return r.account;
+}
 
 /* ---------- Desk (research + shadow hedger), shaped by crates/server/src/api.rs desk() ---------- */
 

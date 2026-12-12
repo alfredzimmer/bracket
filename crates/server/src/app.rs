@@ -39,8 +39,8 @@ pub struct App {
 pub type Shared = Arc<App>;
 
 impl App {
-    pub fn new(cfg: Config) -> rusqlite::Result<Self> {
-        let db = Db::open(&cfg)?;
+    pub async fn new(cfg: Config) -> crate::db::DbResult<Self> {
+        let db = Db::connect(&cfg).await?;
         let markets = pricing::markets::ASSETS.iter().map(|a| Arc::new(Market::new(a))).collect();
         let (events, _) = broadcast::channel(256);
         let http = reqwest::Client::builder()

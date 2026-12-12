@@ -13,6 +13,8 @@ export interface BracketState {
   opt: OptSeriesInfo[];
   setAccount: (a: Account) => void;
   refreshAccount: () => Promise<void>;
+  /** Drop the logged-in account on this device and continue with a fresh anonymous one. */
+  logout: () => Promise<void>;
   /** Server-aligned clock. */
   now: number;
   /** True while the live stream is disconnected. */
@@ -58,6 +60,8 @@ export function useBracket(): BracketState {
     try { setAccount(await api.me()); } catch {}
   }, []);
 
+  const logout = useCallback(async () => { setAccount(await api.logout()); }, []);
+
   const accountId = account?.id;
   useEffect(() => {
     if (!accountId) return;
@@ -88,22 +92,50 @@ export function useBracket(): BracketState {
 
   return {
     markets, assets, pool: prices?.pool ?? markets?.pool ?? null,
-    account, opt: curves?.series ?? [], setAccount, refreshAccount,
+    account, opt: curves?.series ?? [], setAccount, refreshAccount, logout,
     now: Date.now() + offset.current, offline, bootError,
   };
 }
 
-const KEEP = 420;
+/** Hard limit on candles held for one market and size. */
+const CAP = 50_000;
 
-/** Candles for one market, extended by live prices between fetches. */
-export function useCandles(sym: string, gran: number, price: number, now: number): Candle[] {
+/** Candles from both lists, by time; `b` wins where both have one. */
+function merge(a: Candle[], b: Candle[]): Candle[] {
+  const m = new Map<number, Candle>();
+  for (const c of a) m.set(c.t, c);
+  for (const c of b) m.set(c.t, c);
+  const out = [...m.values()].sort((x, y) => x.t - y.t);
+  return out.length > CAP ? out.slice(-CAP) : out;
+}
+
+/** Stretches of time [start, end) in Unix seconds that the server has already answered for. */
+type Span = [number, number];
+
+/** The latest second in [a, b) that no span covers, or null when it's all covered. */
+function uncovered(spans: Span[], a: number, b: number): number | null {
+  let x = b;
+  for (const [s, e] of [...spans].sort((p, q) => q[1] - p[1])) {
+    if (s < x && e >= x) x = s;
+  }
+  return x > a ? x : null;
+}
+
+/** Candles for one market, extended by live prices between fetches. Whatever part of the chart's window [from, to)
+ *  (ms) hasn't been loaded yet is fetched from the server's stored history, newest gap first, so scrolling far back
+ *  jumps straight there instead of paging through everything in between. */
+export function useCandles(sym: string, gran: number, price: number, now: number, from: number, to: number): Candle[] {
   const [candles, setCandles] = useState<Candle[]>([]);
+  const key = `${sym}:${gran}`;
+  const hist = useRef({ key, spans: [] as Span[], busy: false, retryAt: 0 });
 
   useEffect(() => {
     let alive = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let fails = 0;
     setCandles([]);
+    const h = { key: `${sym}:${gran}`, spans: [] as Span[], busy: false, retryAt: 0 };
+    hist.current = h;
     // A free host that's waking up (or a server that just restarted) can fail the request or answer with no
     // history yet. Retry soon instead of leaving the chart blank until the 5-minute refresh.
     const load = async () => {
@@ -112,18 +144,43 @@ export function useCandles(sym: string, gran: number, price: number, now: number
       try {
         const c = await api.candles(sym, gran);
         if (!alive) return;
-        if (c.length) { setCandles(c); ok = true; }
+        // Merge so history already loaded stays.
+        if (c.length) {
+          h.spans.push([c[0].t, Infinity]);
+          setCandles(cs => merge(cs, c));
+          ok = true;
+        }
       } catch {}
       if (!alive) return;
       fails = ok ? 0 : fails + 1;
       timer = setTimeout(load, ok ? 5 * 60_000 : Math.min(2000 * 2 ** (fails - 1), 30_000));
     };
-    // A tab left in the background can come back to a server that slept and lost its in-memory history.
+    // A tab left in the background can come back to a server that slept.
     const onVisible = () => { if (document.visibilityState === 'visible') load(); };
     load();
     document.addEventListener('visibilitychange', onVisible);
     return () => { alive = false; clearTimeout(timer); document.removeEventListener('visibilitychange', onVisible); };
   }, [sym, gran]);
+
+  // Fill the window's newest gap, one page at a time; each page re-runs this through `candles`.
+  useEffect(() => {
+    const h = hist.current;
+    if (h.key !== key || h.busy || !h.spans.length || Date.now() < h.retryAt) return;
+    const gap = uncovered(h.spans, Math.floor(from / 1000), Math.ceil(to / 1000));
+    if (gap == null) return;
+    const before = Math.ceil(gap / gran) * gran;
+    h.busy = true;
+    api.candles(sym, gran, before)
+      .then(page => {
+        if (hist.current !== h) return;
+        // A short page means the server has nothing older.
+        h.spans.push([page.length >= 300 ? page[0].t : -Infinity, before]);
+        if (page.length) setCandles(cs => merge(page, cs));
+        else setCandles(cs => cs.slice());
+      })
+      .catch(() => { h.retryAt = Date.now() + 10_000; })
+      .finally(() => { h.busy = false; });
+  }, [candles, from, to, key, sym, gran]);
 
   useEffect(() => {
     if (!(price > 0)) return;
@@ -136,7 +193,7 @@ export function useCandles(sym: string, gran: number, price: number, now: number
         if (last.c === price) return cs;
         return [...cs.slice(0, -1), { ...last, h: Math.max(last.h, price), l: Math.min(last.l, price), c: price }];
       }
-      if (bucket > last.t) return [...cs.slice(-(KEEP - 1)), { t: bucket, o: price, h: price, l: price, c: price }];
+      if (bucket > last.t) return [...cs.slice(cs.length >= CAP ? 1 : 0), { t: bucket, o: price, h: price, l: price, c: price }];
       return cs;
     });
   }, [price, now, gran]);
