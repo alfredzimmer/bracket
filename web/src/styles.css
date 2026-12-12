@@ -335,3 +335,31 @@ tr.you td { background: color-mix(in srgb, var(--accent) 7%, transparent); }
 .lb-me .err { color: var(--down); font-size: 12px; }
 
 .tape-who { font-weight: 500; }
+
+/* surface: the 3D settlement-density surface, one screen: chart on the left, how to read it on the right */
+.app.surface { height: 100vh; height: 100dvh; overflow: hidden; }
+.sf-wrap { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; background: var(--card); }
+.sf-ctl { display: flex; gap: 10px; flex-wrap: wrap; }
+.sf-body { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 300px; }
+.sf-stage { position: relative; min-height: 0; min-width: 0; }
+.sf-canvas { display: block; width: 100%; height: 100%; cursor: grab; touch-action: none; }
+.sf-canvas:active { cursor: grabbing; }
+.sf-hint { position: absolute; left: 14px; bottom: 10px; font-size: 11px; color: var(--dim); pointer-events: none; }
+.sf-side { border-left: 1px solid var(--line); background: var(--bg); padding: 14px 16px; overflow-y: auto; font-size: 12px; line-height: 1.55; color: var(--muted); }
+.sf-side h3 { margin: 16px 0 6px; font-size: 10.5px; text-transform: uppercase; letter-spacing: var(--caps-ls); color: var(--dim); font-weight: 600; }
+.sf-side h3:first-child { margin-top: 0; }
+.sf-side p { margin: 0 0 6px; }
+.sf-side b { color: var(--fg); font-weight: 600; }
+.sf-axes { margin: 0 0 8px; display: flex; flex-direction: column; gap: 6px; }
+.sf-axes div { display: grid; grid-template-columns: 22px 1fr; gap: 8px; align-items: baseline; }
+.sf-axes dt { display: grid; place-items: center; height: 18px; border-radius: 3px; background: var(--raise); color: var(--fg); font-size: 10.5px; font-weight: 600; }
+.sf-axes .z dt { background: var(--accent); color: var(--accent-ink); }
+.sf-axes dd { margin: 0; }
+.sf-eq { font-size: 15px; color: var(--fg); padding: 6px 10px; background: var(--card); border: 1px solid var(--line); border-radius: 4px; text-align: center; letter-spacing: .02em; }
+@media (max-width: 860px) {
+  .app.surface { height: auto; overflow: visible; }
+  .surface .panel-h { flex-direction: column; align-items: flex-start; }
+  .sf-body { grid-template-columns: minmax(0, 1fr); }
+  .sf-stage { height: 60vh; }
+  .sf-side { border-left: 0; border-top: 1px solid var(--line); }
+}

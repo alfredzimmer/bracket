@@ -8,6 +8,7 @@ import { Chart } from './components/Chart.tsx';
 import { Desk } from './components/Desk.tsx';
 import { Landing, PENDING_KEY, type PendingRange } from './components/Landing.tsx';
 import { TopNav, type View, Wordmark, viewFromHash } from './components/Nav.tsx';
+import { Surface } from './components/Surface.tsx';
 import { Ladder, modelRows, rangeRows } from './components/Ladder.tsx';
 import { Positions, seriesLabel } from './components/Positions.tsx';
 import { Ticket, type TicketQuote } from './components/Ticket.tsx';
@@ -29,6 +30,7 @@ export function App() {
   }, []);
   if (view === 'landing') return <Landing b={b} />;
   if (view === 'desk') return <Desk />;
+  if (view === 'surface') return <Surface opt={b.opt} />;
   if (!b.markets || !b.account) {
     return (
       <div className="boot">
