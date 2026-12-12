@@ -221,6 +221,18 @@ tr.you td { background: color-mix(in srgb, var(--accent) 7%, transparent); }
 .desk .dk-sec:first-of-type { border-top: 0; }
 .desk .panel-h .seg { margin-left: auto; }
 .dk-note { color: var(--muted); font-size: 12px; line-height: 1.55; margin: 0; padding: 10px 14px; max-width: 900px; }
+/* desk: how the house works, as four numbered steps */
+.dk-steps { list-style: none; counter-reset: step; margin: 0; padding: 12px 14px 4px; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.dk-steps li { counter-increment: step; display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; background: var(--card); border: 1px solid var(--line); border-radius: 4px; font-size: 12px; line-height: 1.5; color: var(--muted); }
+.dk-steps li b { display: flex; align-items: center; gap: 8px; color: var(--fg); font-size: 13px; }
+.dk-steps li b::before { content: counter(step); display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; background: var(--fg); color: var(--card); font-size: 10.5px; font-weight: 600; }
+.dk-foot { margin: 0; padding: 4px 14px 12px; color: var(--dim); font-size: 11.5px; }
+/* desk: column definitions for the hedge-cost table */
+.dk-defs { margin: 0; padding: 10px 14px; display: flex; flex-wrap: wrap; gap: 6px 22px; font-size: 12px; }
+.dk-defs div { display: flex; gap: 6px; align-items: baseline; max-width: 520px; }
+.dk-defs dt { text-transform: uppercase; letter-spacing: var(--caps-ls); font-size: 10px; color: var(--dim); font-weight: 600; white-space: nowrap; }
+.dk-defs dd { margin: 0; color: var(--muted); }
+@media (max-width: 900px) { .dk-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .dk-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 560px), 1fr)); }
 .dk-card { padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; min-width: 0; border-top: 1px solid var(--line); border-right: 1px solid var(--line); }
 .dk-card header { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }

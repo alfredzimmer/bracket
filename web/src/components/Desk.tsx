@@ -109,13 +109,13 @@ export function Desk() {
         <>
           <section className="dk-sec">
             <div className="panel-h"><b>House book · shadow hedger</b><span className="num">limit {compactUsd(d.riskLimit)} worst-case loss per expiry</span></div>
-            <p className="dk-note">
-              Users bet on a range at fair value (implied by {VENUE.derive}'s options), with no fee. Each bet maps to a condor on
-              listed strikes that covers it (inside) or that it covers (outside), so an expiry's book is net calls per strike.
-              Opposite bets cancel. When an expiry's worst-case loss passes the limit, the hedger moves toward that target by
-              whichever fraction cuts the worst case by more than the spread and fees it pays, and otherwise carries the risk.
-              Fills are simulated against live quotes; nothing is sent to the venue.
-            </p>
+            <ol className="dk-steps">
+              <li><b>Price</b><span>Every bet is quoted at fair value, read off {VENUE.derive}'s option prices. No fee.</span></li>
+              <li><b>Cover</b><span>Each bet maps to a condor on listed strikes. It covers an inside bet; an outside bet is $1 cash minus one.</span></li>
+              <li><b>Net</b><span>So an expiry's whole book is net options per strike. Opposite bets cancel for free.</span></li>
+              <li><b>Hedge</b><span>Past the {compactUsd(d.riskLimit)} worst-case limit, trade only the fraction that saves more than its spread and fees. Otherwise carry the risk.</span></li>
+            </ol>
+            <p className="dk-foot">Fills are simulated against live quotes. Nothing is sent to the venue.</p>
             {active.length === 0
               ? <p className="empty">No open options-backed bets. Place some on an Options expiry and the book shows up here.</p>
               : <div className="dk-cards">{active.map(s => <SeriesCard key={`${s.sym}:${s.expiry}`} s={s} now={now} />)}</div>}
@@ -184,12 +184,13 @@ export function Desk() {
                 ))}
               </div>
             </div>
-            <p className="dk-note">
-              For each venue and expiry, standard ranges (sized in σ of the expected move) are priced at marks and as a taker:
-              buying the condor (what the house does after selling "inside" bets) and selling it (after "outside" bets).
-              Markups are relative to the mark value. Hypercall's book is usually empty, so its costs use makers'
-              indicative quotes, which you can't hit directly. Fees exclude the flat per-order fee.
-            </p>
+            <dl className="dk-defs">
+              <div><dt>Range</dt><dd>Standard ranges sized in σ of the expected move, on every venue and expiry</dd></div>
+              <div><dt>Buy / Sell</dt><dd>Taker cost of the condor after selling inside bets / outside bets</dd></div>
+              <div><dt>Markup</dt><dd>Relative to the condor's mark value</dd></div>
+              <div><dt>Fees</dt><dd>Venue taker fees, excluding the flat per-order fee</dd></div>
+              <div><dt>Hypercall</dt><dd>Its book is usually empty, so costs use makers' indicative quotes, which can't be hit directly</dd></div>
+            </dl>
             {spreads.length === 0 ? <p className="empty">No samples yet. The first one is taken about 20 seconds after the server starts, then every few minutes.</p> : (
               <div className="tbl-wrap"><table>
                 <thead><tr>
