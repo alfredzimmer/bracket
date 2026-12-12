@@ -14,6 +14,7 @@ mod engine;
 mod error;
 mod feed;
 mod options;
+mod perp;
 mod report;
 #[cfg(test)]
 mod tests;

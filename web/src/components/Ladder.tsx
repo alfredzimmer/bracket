@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { probInside, sigma } from '../pricing.ts';
 import { fmtPx, pct } from '../format.ts';
 
@@ -16,6 +17,8 @@ interface Props {
   /** Explains the chance column. */
   chanceTitle: string;
   onPick: (lo: number, hi: number, extend: boolean) => void;
+  /** Replaces the "Range ladder" title (e.g. with a ladder / order book switch). */
+  head?: ReactNode;
 }
 
 const ROWS_EACH_SIDE = 9;
@@ -37,13 +40,13 @@ export function modelRows(spot: number, vol: number, msLeft: number, step: numbe
   return rangeRows(spot, step, rdec, (l, h) => probInside(spot, l, h, s));
 }
 
-export function Ladder({ rows, note, spot, rdec, lo, hi, chanceTitle, onPick }: Props) {
+export function Ladder({ rows, note, spot, rdec, lo, hi, chanceTitle, onPick, head }: Props) {
   const pmax = Math.max(...rows.map(r => r.p ?? 0), 1e-9);
   const eps = Math.max(1e-9, Math.abs(hi - lo) * 1e-6);
 
   return (
     <section className="ladder">
-      <div className="panel-h"><b>Range ladder</b><span className="num">{note}</span></div>
+      <div className="panel-h">{head ?? <b>Range ladder</b>}<span className="num">{note}</span></div>
       <div className="lad-head"><span>Settles between</span><span title={chanceTitle}>Chance</span><span>Pays</span></div>
       <div className="lad-rows">
         {rows.map(r => {

@@ -214,6 +214,16 @@ async fn opt(State(app): State<Shared>) -> ApiResult<Response> {
     Ok(ok(curves_snapshot(&app)?))
 }
 
+#[derive(Deserialize)]
+struct PerpQ {
+    sym: Option<String>,
+}
+
+async fn perp(State(app): State<Shared>, Query(q): Query<PerpQ>) -> ApiResult<Response> {
+    let a = pricing::markets::asset_by_sym(q.sym.as_deref().unwrap_or_default()).ok_or_else(|| http(400, "Unknown market."))?;
+    crate::perp::snapshot(&app, a).await.map(ok).map_err(|e| http(502, format!("Hyperliquid data unavailable: {e}")))
+}
+
 async fn desk_h(State(app): State<Shared>) -> ApiResult<Response> {
     Ok(ok(desk(&app)?))
 }
@@ -353,6 +363,7 @@ pub fn router(app: Shared) -> Router {
         .route("/opt", get(opt))
         .route("/desk", get(desk_h))
         .route("/candles", get(candles))
+        .route("/perp", get(perp))
         .route("/stream", get(stream_h))
         .route("/session", post(session))
         .route("/me", get(me))

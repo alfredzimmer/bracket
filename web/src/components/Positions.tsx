@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { type ReactNode, useEffect, useState } from 'react';
 import { ASSET_BY_SYM, SERIES } from '../pricing.ts';
 import { inFraction, optMarkValue, parseOptSeries, rangeFair, rangeMarkValue, rangeShape, rangeValue } from '../pricing.ts';
 import { markValue, sigma, winProb } from '../pricing.ts';
@@ -13,9 +13,11 @@ interface Props {
   now: number;
   onAccount: (a: Account, msg: string) => void;
   onError: (msg: string) => void;
+  /** More tabs after the built-in ones (market data). */
+  extraTabs?: { key: string; label: string; body: ReactNode }[];
 }
 
-type Tab = 'open' | 'history' | 'leaders';
+type Tab = string;
 
 const dayFmt = new Intl.DateTimeFormat(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
 export function seriesLabel(k: string): string {
@@ -80,7 +82,7 @@ function Rename({ name, onRename }: { name: string; onRename: (name: string) => 
   );
 }
 
-export function Positions({ account, assets, opt, now, onAccount, onError }: Props) {
+export function Positions({ account, assets, opt, now, onAccount, onError, extraTabs }: Props) {
   const [tab, setTab] = useState<Tab>('open');
   const [leaders, setLeaders] = useState<LeaderRow[] | null>(null);
   const [closing, setClosing] = useState<number | null>(null);
@@ -143,9 +145,13 @@ export function Positions({ account, assets, opt, now, onAccount, onError }: Pro
         <button role="tab" aria-selected={tab === 'open'} className={tab === 'open' ? 'on' : ''} onClick={() => setTab('open')}>Open bets ({account.open.length})</button>
         <button role="tab" aria-selected={tab === 'history'} className={tab === 'history' ? 'on' : ''} onClick={() => setTab('history')}>History</button>
         <button role="tab" aria-selected={tab === 'leaders'} className={tab === 'leaders' ? 'on' : ''} onClick={() => setTab('leaders')}>Leaderboard</button>
+        {extraTabs?.map(t => (
+          <button key={t.key} role="tab" aria-selected={tab === t.key} className={tab === t.key ? 'on' : ''} onClick={() => setTab(t.key)}>{t.label}</button>
+        ))}
         <Tape tick={Math.floor(now / 15_000) + account.open.length} />
       </div>
       <div className="tbl-wrap">
+        {extraTabs?.find(t => t.key === tab)?.body}
         {tab === 'open' && (
           account.open.length === 0
             ? <p className="empty">No open bets. Drag a range on the chart or pick a row in the ladder, then place a bet.</p>

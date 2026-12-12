@@ -31,6 +31,15 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
 
 export interface PlaceBody { sym: string; series: string; side: Side; lo: number; hi: number; stake: number; minMult: number }
 
+/** Hyperliquid perp snapshot, shaped by crates/server/src/perp.rs. */
+export interface BookLevel { px: number; sz: number; n: number }
+export interface PerpData {
+  coin: string; t: number; mark: number; oracle: number; mid: number; prevDayPx: number;
+  /** Hourly funding rate; longs pay shorts when positive. */
+  funding: number; premium: number; oi: number; oiUsd: number; dayVolUsd: number; maxLeverage: number;
+  bids: BookLevel[]; asks: BookLevel[];
+}
+
 export const api = {
   markets: () => call<MarketsResponse>('GET', '/api/markets'),
   candles: (sym: string, gran: number) => call<Candle[]>('GET', `/api/candles?sym=${sym}&gran=${gran}`),
@@ -42,6 +51,7 @@ export const api = {
   opt: () => call<CurvesEvent>('GET', '/api/opt'),
   recent: () => call<RecentBet[]>('GET', '/api/recent'),
   desk: () => call<DeskData>('GET', '/api/desk'),
+  perp: (sym: string) => call<PerpData>('GET', `/api/perp?sym=${encodeURIComponent(sym)}`),
   rename: (name: string) => call<Account>('POST', '/api/me/name', { name }),
   streamUrl: () => `/api/stream${token ? `?token=${encodeURIComponent(token)}` : ''}`,
 

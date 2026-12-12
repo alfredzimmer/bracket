@@ -9,6 +9,7 @@ export const pct = (p: number) => `${(p * 100).toFixed(p < 0.01 ? 2 : 1)}%`;
 export const signedPct = (p: number) => `${p >= 0 ? '+' : ''}${(p * 100).toFixed(2)}%`;
 
 export function compactUsd(v: number): string {
+  if (Math.abs(v) >= 1e9) return `$${(v / 1e9).toFixed(2)}B`;
   if (Math.abs(v) >= 1e6) return `$${(v / 1e6).toFixed(2)}M`;
   if (Math.abs(v) >= 1e3) return `$${(v / 1e3).toFixed(1)}K`;
   return `$${usd(v)}`;

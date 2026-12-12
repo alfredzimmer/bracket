@@ -13,7 +13,8 @@ import { Ladder, modelRows, rangeRows } from './components/Ladder.tsx';
 import { Positions, seriesLabel } from './components/Positions.tsx';
 import { Ticket, type TicketQuote } from './components/Ticket.tsx';
 import { compactUsd, decimalsFor, dur, fmtPx, fmtWhen, pct, signedPct, usd } from './format.ts';
-import { type BracketState, useBracket, useCandles } from './hooks.ts';
+import { type BracketState, useBracket, useCandles, usePerp } from './hooks.ts';
+import { MarketInfo, OptionChain, PerpBook } from './components/Market.tsx';
 
 interface Toast { id: number; msg: string; kind: 'ok' | 'err' }
 
@@ -84,6 +85,7 @@ function Terminal({ b, account }: { b: BracketState; account: Account }) {
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [confirmReset, setConfirmReset] = useState(false);
   const [showPractice, setShowPractice] = useState(false);
+  const [column, setColumn] = useState<'ladder' | 'book'>('ladder');
   const toastId = useRef(0);
 
   const asset = b.assets.find(a => a.sym === sym)!;
@@ -107,6 +109,7 @@ function Terminal({ b, account }: { b: BracketState; account: Account }) {
   const tick = step / 10;
   const rdec = Math.max(asset.dec, decimalsFor(tick));
   const candles = useCandles(sym, gran, asset.price, now);
+  const { perp, err: perpErr } = usePerp(sym);
 
   const toast = useCallback((msg: string, kind: Toast['kind'] = 'ok') => {
     const id = ++toastId.current;
@@ -174,6 +177,13 @@ function Terminal({ b, account }: { b: BracketState; account: Account }) {
   const rows = curve
     ? rangeRows(curve.fwd, step, rdec, (l, h) => (inRangeOfStrikes(curve, l, h) ? rangeFair(curve, 'in', l, h) : null))
     : modelRows(asset.price, asset.vol, msLeft, step, rdec);
+
+  const columnSwitch = (
+    <div className="seg mini" role="radiogroup" aria-label="Middle column">
+      <button role="radio" aria-checked={column === 'ladder'} className={column === 'ladder' ? 'on' : ''} onClick={() => setColumn('ladder')}>Ladder</button>
+      <button role="radio" aria-checked={column === 'book'} className={column === 'book' ? 'on' : ''} onClick={() => setColumn('book')} title="Hyperliquid perp order book">Perp book</button>
+    </div>
+  );
 
   return (
     <div className="app term">
@@ -261,8 +271,14 @@ function Terminal({ b, account }: { b: BracketState; account: Account }) {
           <div className="hint">Drag up or down on the chart to draw a range. Drag its edges to adjust.</div>
         </section>
 
-        {range && (
+        {column === 'book' ? (
+          <section className="ladder">
+            <div className="panel-h">{columnSwitch}<span className="num">{perp ? `funding ${(perp.funding * 100).toFixed(4)}%/h` : ''}</span></div>
+            <PerpBook perp={perp} dec={asset.dec} err={perpErr} />
+          </section>
+        ) : range && (
           <Ladder
+            head={columnSwitch}
             rows={rows} note={`${fmtPx(step, rdec)} per row`} spot={center} rdec={rdec}
             lo={lo} hi={hi}
             chanceTitle={curve ? `Chance of settling in the row, implied by ${venue}'s options` : 'Model chance of settling in the row'}
@@ -279,7 +295,13 @@ function Terminal({ b, account }: { b: BracketState; account: Account }) {
             balance={account.balance} onPlaced={onAccount}
           />
         )}
-        <Positions account={account} assets={b.assets} opt={b.opt} now={now} onAccount={onAccount} onError={m => toast(m, 'err')} />
+        <Positions
+          account={account} assets={b.assets} opt={b.opt} now={now} onAccount={onAccount} onError={m => toast(m, 'err')}
+          extraTabs={[
+            { key: 'market', label: 'Perp & options', body: <MarketInfo sym={sym} perp={perp} perpErr={perpErr} spot={asset.price} opt={optList} series={optS} now={now} /> },
+            { key: 'chain', label: 'Option chain', body: <OptionChain series={optS} now={now} /> },
+          ]}
+        />
       </main>
 
 

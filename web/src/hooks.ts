@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Account, AssetInfo, Candle, CurvesEvent, MarketsResponse, OptSeriesInfo, PoolInfo, PricesEvent } from './types.ts';
-import { api } from './api.ts';
+import { type PerpData, api } from './api.ts';
 
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 
@@ -142,4 +142,28 @@ export function useCandles(sym: string, gran: number, price: number, now: number
   }, [price, now, gran]);
 
   return candles;
+}
+
+/** Hyperliquid perp book and stats for one market, polled every 2 seconds while the tab is visible. */
+export function usePerp(sym: string): { perp: PerpData | null; err: string | null } {
+  const [perp, setPerp] = useState<PerpData | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  useEffect(() => {
+    let alive = true;
+    setPerp(null);
+    setErr(null);
+    const load = async () => {
+      if (document.visibilityState !== 'visible') return;
+      try {
+        const p = await api.perp(sym);
+        if (alive) { setPerp(p); setErr(null); }
+      } catch (e) {
+        if (alive) setErr((e as Error).message);
+      }
+    };
+    load();
+    const i = setInterval(load, 2000);
+    return () => { alive = false; clearInterval(i); };
+  }, [sym]);
+  return { perp, err };
 }
