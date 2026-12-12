@@ -295,6 +295,14 @@ async fn http_api() {
     assert_eq!(s, StatusCode::OK);
     let (_, me) = call(&app, "GET", "/api/me", Some(&admin), None).await;
     assert_eq!(me["admin"], true);
+    // Admins see every open bet, with who placed it; nobody else does.
+    let (s, all) = call(&app, "GET", "/api/admin/bets", Some(&admin), None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(all["bets"].as_array().unwrap().iter().all(|b| b["bet"]["status"] == "open"));
+    let (s, _) = call(&app, "GET", "/api/admin/bets", Some(&tok), None).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (s, _) = call(&app, "GET", "/api/admin/bets", None, None).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
     // Another email, even one that only differs a little, isn't.
     let other = engine::login(&app, "auth-other", Some("admin@example.com.evil"), None).await.unwrap();
     let (s, _) = call(&app, "GET", "/api/desk", Some(&other.token), None).await;

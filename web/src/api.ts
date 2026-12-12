@@ -65,6 +65,8 @@ export const api = {
   opt: () => call<CurvesEvent>('GET', '/api/opt'),
   recent: () => call<RecentBet[]>('GET', '/api/recent'),
   desk: () => call<DeskData>('GET', '/api/desk'),
+  /** Admins only: every open bet from every trader. */
+  adminBets: () => call<{ t: number; bets: AdminBet[] }>('GET', '/api/admin/bets'),
   perp: (sym: string) => call<PerpData>('GET', `/api/perp?sym=${encodeURIComponent(sym)}`),
   rename: (name: string) => call<Account>('POST', '/api/me/name', { name }),
   streamUrl: () => `${API_BASE}/api/stream${token ? `?token=${encodeURIComponent(token)}` : ''}`,
@@ -149,6 +151,9 @@ export interface TraderFlow {
 }
 
 export interface DeskData { t: number; riskLimit: number; traders: TraderFlow[]; spreads: SpreadRow[]; series: DeskSeries[]; fills: DeskFill[]; results: DeskResult[] }
+
+/** An open bet as the admin sees it: who placed it, their style ("human" for people), and its value now. */
+export interface AdminBet { bet: Bet; trader: string; style: string; value: number }
 
 /** A recent bet from anyone, for the tape. */
 export interface RecentBet { id: number; sym: string; side: 'in' | 'out'; lo: number; hi: number; mult: number; stake: number; kind: string; t: number; name: string }

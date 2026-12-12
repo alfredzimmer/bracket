@@ -268,13 +268,44 @@ async fn perp(State(app): State<Shared>, Query(q): Query<PerpQ>) -> ApiResult<Re
     crate::perp::snapshot(&app, a).await.map(ok).map_err(|e| http(502, format!("Hyperliquid data unavailable: {e}")))
 }
 
-/// The Desk shows the house's whole book and hedges, so only admins (ADMIN_EMAILS) get it.
-async fn desk_h(State(app): State<Shared>, h: HeaderMap) -> ApiResult<Response> {
-    let u = require_user(&app, &h).await?;
+/// Only logins in ADMIN_EMAILS get past this.
+async fn require_admin(app: &App, h: &HeaderMap) -> ApiResult<UserRow> {
+    let u = require_user(app, h).await?;
     if !app.cfg.is_admin(u.email.as_deref()) {
         return Err(http(403, "The Desk is for admins only."));
     }
+    Ok(u)
+}
+
+/// The Desk shows the house's whole book and hedges, so only admins (ADMIN_EMAILS) get it.
+async fn desk_h(State(app): State<Shared>, h: HeaderMap) -> ApiResult<Response> {
+    require_admin(&app, &h).await?;
     Ok(ok(desk(&app).await?))
+}
+
+/// Every open bet from every trader, for admins to watch. Read-only: there is no admin route that changes a bet.
+async fn admin_bets(State(app): State<Shared>, h: HeaderMap) -> ApiResult<Response> {
+    use sqlx::{FromRow, Row};
+    require_admin(&app, &h).await?;
+    let now = now_ms();
+    let rows = sqlx::query(
+        "SELECT b.*, u.name AS trader, u.bot_style FROM bets b JOIN users u ON u.id = b.user_id
+         WHERE b.status = 'open' ORDER BY b.created_at DESC",
+    )
+    .fetch_all(&app.db.pool)
+    .await?;
+    let mut out = Vec::with_capacity(rows.len());
+    for r in &rows {
+        let b = crate::db::BetRow::from_row(r)?;
+        let value = usd(b.payout) * engine::live_win_prob(&app, &b, now);
+        out.push(json!({
+            "bet": b.to_bet(),
+            "trader": r.try_get::<String, _>("trader")?,
+            "style": r.try_get::<Option<String>, _>("bot_style")?.unwrap_or_else(|| "human".into()),
+            "value": value,
+        }));
+    }
+    Ok(ok(json!({ "t": now, "bets": out })))
 }
 
 #[derive(Deserialize)]
@@ -437,6 +468,7 @@ pub fn router(app: Shared) -> Router {
         .route("/markets", get(markets))
         .route("/opt", get(opt))
         .route("/desk", get(desk_h))
+        .route("/admin/bets", get(admin_bets))
         .route("/candles", get(candles))
         .route("/perp", get(perp))
         .route("/stream", get(stream_h))

@@ -172,6 +172,9 @@ export function Landing({ b }: { b: BracketState }) {
           {spot && spot.price > 0 && (
             <span className="lp-px num">{sym} {fmtPx(spot.price, spot.dec)} <span className={spot.chg24h >= 0 ? 'up' : 'down'}>{signedPct(spot.chg24h)}</span></span>
           )}
+          <a href="#trade">Trade</a>
+          <a href="#leaderboard">Leaderboard</a>
+          <a href="#surface">Surface</a>
           {b.account?.admin && <a href="#desk">Desk</a>}
           <a className="btn small-btn" href="#trade">Open app</a>
         </nav>

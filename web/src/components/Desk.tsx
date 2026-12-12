@@ -1,5 +1,5 @@
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
-import { type DeskData, type DeskSeries, type TraderFlow, api } from '../api.ts';
+import { type AdminBet, type DeskData, type DeskSeries, type TraderFlow, api } from '../api.ts';
 import { compactUsd, dur, fmtPx, fmtWhen, usd } from '../format.ts';
 import { niceStep } from '../pricing.ts';
 import { TopNav } from './Nav.tsx';
@@ -292,6 +292,96 @@ function Traders({ rows }: { rows: TraderFlow[] }) {
   );
 }
 
+type BetSort = 'new' | 'payout' | 'stake' | 'value' | 'expiry';
+const PAGE = 100;
+
+/** Every open bet from every trader. Read-only: the admin watches, nothing here changes a bet. */
+function AllBets() {
+  const [rows, setRows] = useState<AdminBet[] | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [sym, setSym] = useState('all');
+  const [style, setStyle] = useState('all');
+  const [q, setQ] = useState('');
+  const [sort, setSort] = useState<BetSort>('new');
+  const [shown, setShown] = useState(PAGE);
+  const [now, setNow] = useState(Date.now());
+
+  useEffect(() => {
+    let alive = true;
+    const load = () => api.adminBets()
+      .then(r => { if (alive) { setRows(r.bets); setNow(r.t); setErr(null); } })
+      .catch(e => alive && setErr((e as Error).message));
+    load();
+    const i = setInterval(load, 15_000);
+    return () => { alive = false; clearInterval(i); };
+  }, []);
+  useEffect(() => setShown(PAGE), [sym, style, q, sort]);
+
+  const syms = useMemo(() => [...new Set(rows?.map(r => r.bet.sym))].sort(), [rows]);
+  const styles = useMemo(() => [...new Set(rows?.map(r => r.style))].sort(), [rows]);
+  const list = useMemo(() => {
+    const term = q.trim().toLowerCase();
+    const f = (rows ?? []).filter(r => (sym === 'all' || r.bet.sym === sym) && (style === 'all' || r.style === style) && (!term || r.trader.toLowerCase().includes(term)));
+    const key = (r: AdminBet) => sort === 'payout' ? r.bet.payout : sort === 'stake' ? r.bet.stake : sort === 'value' ? r.value : sort === 'expiry' ? -r.bet.expiresAt : r.bet.createdAt;
+    return f.sort((a, b) => key(b) - key(a));
+  }, [rows, sym, style, q, sort]);
+  const tot = list.reduce((a, r) => ({ stake: a.stake + r.bet.stake, payout: a.payout + r.bet.payout, value: a.value + r.value }), { stake: 0, payout: 0, value: 0 });
+
+  if (err) return <div className="banner">{err}</div>;
+  if (!rows) return <p className="empty">Loading every open bet…</p>;
+  return (
+    <>
+      <div className="ab-bar">
+        <select value={sym} onChange={e => setSym(e.target.value)} aria-label="Market">
+          <option value="all">All markets</option>{syms.map(s => <option key={s}>{s}</option>)}
+        </select>
+        <select value={style} onChange={e => setStyle(e.target.value)} aria-label="Trader type">
+          <option value="all">All traders</option>{styles.map(s => <option key={s}>{s}</option>)}
+        </select>
+        <input placeholder="Find a trader" value={q} onChange={e => setQ(e.target.value)} aria-label="Find a trader" />
+        <div className="seg" role="radiogroup" aria-label="Sort">
+          <span className="seg-k">Sort</span>
+          {([['new', 'Newest'], ['payout', 'Payout'], ['stake', 'Stake'], ['value', 'Worth now'], ['expiry', 'Settles first']] as const).map(([k, l]) => (
+            <button key={k} role="radio" aria-checked={sort === k} className={sort === k ? 'on' : ''} onClick={() => setSort(k)}>{l}</button>
+          ))}
+        </div>
+        <span className="muted num ab-sum">{list.length} bets · {money(tot.stake)} staked · {money(tot.payout)} max payout · worth {money(tot.value)} now</span>
+      </div>
+      <div className="tbl-wrap ab-wrap"><table>
+        <thead><tr>
+          <th>Opened</th><th>Trader</th><th>Type</th><th>Market</th><th>Settles</th><th>Side</th><th className="r">Range</th>
+          <th className="r">Stake</th><th className="r">Mult</th><th className="r">Payout</th>
+          <th className="r" title="What the bet is worth to the trader now, at option marks (the model's price for practice bets)">Worth now</th>
+          <th className="r" title="Stake − worth now: positive when the house is ahead on this bet">House</th>
+        </tr></thead>
+        <tbody>
+          {list.slice(0, shown).map(({ bet: b, trader, style: st, value }) => {
+            const d = b.lo >= 100 ? 0 : b.lo >= 1 ? 2 : 4;
+            const house = b.stake - value;
+            return (
+              <tr key={b.id}>
+                <td className="num muted">{dur(now - b.createdAt)} ago</td>
+                <td className="num">{trader}</td>
+                <td className={st === 'human' ? '' : 'muted'}>{st}</td>
+                <td><b>{b.sym}</b>{b.kind === 'model' && <span className="muted"> practice</span>}</td>
+                <td className="num muted">{fmtWhen(b.expiresAt)}</td>
+                <td><span className={`pill ${b.side}`}>{b.side === 'in' ? 'Inside' : 'Outside'}</span></td>
+                <td className="r num">{fmtPx(b.lo, d)}–{fmtPx(b.hi, d)}</td>
+                <td className="r num">{usd(b.stake)}</td>
+                <td className="r num">{b.mult.toFixed(2)}×</td>
+                <td className="r num">{usd(b.payout)}</td>
+                <td className="r num">{usd(value)}</td>
+                <td className={`r num ${house >= 0 ? 'up' : 'down'}`}>{signed(house)}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table></div>
+      {list.length > shown && <button className="ghost ab-more" onClick={() => setShown(n => n + PAGE)}>Show {Math.min(PAGE, list.length - shown)} more of {list.length - shown}</button>}
+    </>
+  );
+}
+
 /** The whole house at a glance: every live expiry added up, plus what settled expiries made. */
 function Overview({ d }: { d: DeskData }) {
   const live = d.series;
@@ -355,6 +445,11 @@ export function Desk() {
           <section className="dk-sec">
             <div className="panel-h"><b>House vs each kind of trader</b><span className="num">options-backed bets, positive = the house is up · before hedging costs (see the overview)</span></div>
             <Traders rows={d.traders} />
+          </section>
+
+          <section className="dk-sec">
+            <div className="panel-h"><b>All open bets</b><span className="num">every trader · read-only · refreshes every 15 s</span></div>
+            <AllBets />
           </section>
 
           <section className="dk-sec">
