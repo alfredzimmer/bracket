@@ -1,6 +1,7 @@
 # { bracket }
 
-Bet where prices settle. Pick BTC, ETH or SOL and a date, draw a price range, and if the settlement price lands inside
+Bet where prices settle. Pick one of 14 markets (crypto from BTC to PUMP, the S&P 500 and Nasdaq 100, NVDA, gold
+and oil) and a date, draw a price range, and if the settlement price lands inside
 it (or outside it, if you bet that way) you get paid stake × multiplier.
 
 The odds come from the real options market. Behind the scenes the house turns every bet into a set of
@@ -67,8 +68,8 @@ Other commands: `pnpm test` (Rust tests + typecheck), `pnpm gen:types` (TypeScri
 7. **Scroll back.** Scroll on the chart to zoom out over price history, and scroll sideways (or Shift + scroll) to pan
    back. History comes from the database, and anything missing is fetched from Coinbase or Hyperliquid and saved.
 
-Gold, NVDA, crude oil and EUR/USD, plus hourly to monthly BTC/ETH/SOL expiries, are still available under
-**Practice markets**. They're priced by a simple model and settle on Coinbase (see [Practice markets](#practice-markets)).
+Every market is options-backed. The original model-priced practice expiries are gone from the app (the server still
+settles any that were open); see [Practice markets](#practice-markets).
 
 ---
 
@@ -125,13 +126,16 @@ what's left.
 
 ### Practice markets
 
-These are the original prototype markets, kept for fun.
+The original prototype markets. The app no longer offers them, since every market is now options-backed; the API
+still accepts and settles them.
 - **Pricing:** a flat-vol lognormal model (`shared/pricing.ts`) with no fee (multiplier = 1 ÷ win chance).
 - **Settlement:** the first price at or after expiry from the asset's feed.
-- **Data:** BTC/ETH/SOL are live spot from Coinbase. Gold, NVDA, WTI and EUR/USD are the top-of-book mid of
-  trade.xyz's 24/7 perps on Hyperliquid (`xyz:GOLD`, `xyz:NVDA`, `xyz:CL`, `xyz:EUR`). A perp tracks the underlying
-  while its home market is open. Nights and weekends it trades on its own book, so expect it to drift from the last
-  Nasdaq or COMEX print. Any feed that fails to backfill falls back to a simulated random walk.
+- **Data (all markets):** BTC/ETH/SOL are live spot from Coinbase; the other crypto markets are Hyperliquid perp mids;
+  the S&P 500, Nasdaq 100, NVDA, gold and oil are the top-of-book mid of trade.xyz's 24/7 perps on Hyperliquid
+  (`xyz:SP500`, `xyz:XYZ100`, `xyz:NVDA`, `xyz:GOLD`, `xyz:CL`). Those track the underlying while its home market is
+  open; nights and weekends they trade on their own book, so expect drift from the last exchange print. Options-backed
+  bets settle on Derive's published settlement price either way. Any feed that fails to backfill falls back to a
+  simulated random walk.
 
 ### Price history
 

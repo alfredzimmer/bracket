@@ -103,11 +103,9 @@ function Terminal({ b, account }: { b: BracketState; account: Account }) {
   const [range, setRange] = useState<{ lo: number; hi: number } | null>(null);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [confirmReset, setConfirmReset] = useState(false);
-  const [showPractice, setShowPractice] = useState(false);
   const [column, setColumn] = useState<'ladder' | 'book'>('ladder');
   const [view, setView] = useState<ChartView>(LIVE_VIEW);
   const [favs, toggleFav] = useFavorites();
-  const optSyms = new Set(b.opt.map(s => s.sym));
   const toastId = useRef(0);
 
   const asset = b.assets.find(a => a.sym === sym)!;
@@ -244,7 +242,7 @@ function Terminal({ b, account }: { b: BracketState; account: Account }) {
 
       <section className="mkt">
         <div className="sym">
-          <MarketPicker assets={b.assets} sym={sym} onPick={pickSym} optSyms={optSyms} favs={favs} onFav={toggleFav} />
+          <MarketPicker assets={b.assets} sym={sym} onPick={pickSym} favs={favs} onFav={toggleFav} />
           <span className="px num">{fmtPx(asset.price, asset.dec)}</span>
           <span className={`chg num ${asset.chg24h >= 0 ? 'up' : 'down'}`}>{signedPct(asset.chg24h)}</span>
         </div>
@@ -268,16 +266,6 @@ function Terminal({ b, account }: { b: BracketState; account: Account }) {
               ))}
             </div>
           )}
-          {optList.length > 0 && !showPractice && !practice
-            ? <button className="more" onClick={() => setShowPractice(true)} title="Hourly to monthly practice markets, priced by a simple model">Practice markets</button>
-            : (
-              <div className="seg" role="radiogroup" aria-label="Practice expiry" title="Practice expiries: priced by a flat-vol model, settled on Coinbase">
-                <span className="seg-k">Practice</span>
-                {SERIES.map(s => (
-                  <button key={s.key} role="radio" aria-checked={s.key === seriesKey} className={s.key === seriesKey ? 'on' : ''} onClick={() => setSeriesKey(s.key)}>{s.label}</button>
-                ))}
-              </div>
-            )}
           <span className="num muted settle">Settles {fmtWhen(expiresAt)} · in {dur(msLeft)}</span>
         </div>
       </section>

@@ -56,7 +56,6 @@ pub const ASSETS: &[AssetConfig] = &[
     asset("NVDA", "NVIDIA", 2, 0.5, PriceSource::Hyperliquid, "xyz:NVDA", DERIVE, 153.0),
     asset("XAU", "Gold", 1, 0.16, PriceSource::Hyperliquid, "xyz:GOLD", DERIVE, 3560.0),
     asset("WTI", "Crude oil", 2, 0.35, PriceSource::Hyperliquid, "xyz:CL", DERIVE, 81.5),
-    asset("EURUSD", "Euro / Dollar", 4, 0.07, PriceSource::Hyperliquid, "xyz:EUR", None, 1.097),
 ];
 
 /// The options venue's name for a market, where it differs from ours (Derive lists gold as XAUT, tokenized gold).

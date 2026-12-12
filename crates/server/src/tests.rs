@@ -127,8 +127,12 @@ async fn place_and_settle() {
 
     // Three winners.
     let mut ids = vec![b.id];
+    // Each bet's own payout: the multiplier drifts slightly between placements as the expiry gets closer.
+    let mut payouts = b.payout;
     for _ in 0..2 {
-        ids.push(place(&app, &u.id, "BTC", "1d", Side::In, lo, hi, 100.0).await.id);
+        let more = place(&app, &u.id, "BTC", "1d", Side::In, lo, hi, 100.0).await;
+        payouts += more.payout;
+        ids.push(more.id);
     }
     for &id in &ids {
         expire(&app, id, spot).await;
@@ -138,7 +142,7 @@ async fn place_and_settle() {
         assert_eq!(status(&app, id).await.0, "won");
     }
     let acc = engine::account(&app, &u.id).await.unwrap();
-    assert!((acc.balance - (10_000.0 - 300.0 + 3.0 * b.payout)).abs() < 0.02, "{}", acc.balance);
+    assert!((acc.balance - (10_000.0 - 300.0 + payouts)).abs() < 0.02, "{}", acc.balance);
     assert_eq!(acc.history.len(), 3);
     assert_conserved(&app).await;
 

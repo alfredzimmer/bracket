@@ -18,23 +18,19 @@ export function useFavorites(): [string[], (sym: string) => void] {
   return [favs, toggle];
 }
 
-type Cat = 'all' | 'favs' | 'options' | 'practice';
+type Cat = 'all' | 'favs';
 const CATS: { key: Cat; label: string }[] = [
   { key: 'all', label: 'All' },
   { key: 'favs', label: 'Favorites' },
-  { key: 'options', label: 'Options-backed' },
-  { key: 'practice', label: 'Practice' },
 ];
 
 const SOURCE: Record<string, string> = { coinbase: 'Coinbase', hyperliquid: 'Hyperliquid', sim: 'Simulated' };
 
 /** The market selector: the current symbol, and a searchable dropdown of every market (like a perp exchange's). */
-export function MarketPicker({ assets, sym, onPick, optSyms, favs, onFav }: {
+export function MarketPicker({ assets, sym, onPick, favs, onFav }: {
   assets: AssetInfo[];
   sym: string;
   onPick: (sym: string) => void;
-  /** Markets with options-backed expiries. */
-  optSyms: Set<string>;
   favs: string[];
   onFav: (sym: string) => void;
 }) {
@@ -48,9 +44,9 @@ export function MarketPicker({ assets, sym, onPick, optSyms, favs, onFav }: {
   const list = useMemo(() => {
     const term = q.trim().toLowerCase();
     return assets.filter(a =>
-      (cat === 'all' || (cat === 'favs' && favs.includes(a.sym)) || (cat === 'options' && optSyms.has(a.sym)) || (cat === 'practice' && !optSyms.has(a.sym)))
+      (cat === 'all' || favs.includes(a.sym))
       && (!term || a.sym.toLowerCase().includes(term) || a.name.toLowerCase().includes(term)));
-  }, [assets, q, cat, favs, optSyms]);
+  }, [assets, q, cat, favs]);
 
   useEffect(() => setHi(0), [q, cat]);
   useEffect(() => {
@@ -97,7 +93,6 @@ export function MarketPicker({ assets, sym, onPick, optSyms, favs, onFav }: {
                 <span className="mp-mkt">
                   <b>{a.sym}</b>
                   <span className="muted">{a.name}</span>
-                  {optSyms.has(a.sym) && <span className="mp-tag">options</span>}
                 </span>
                 <span className="r num">{a.price > 0 ? fmtPx(a.price, a.dec) : '—'}</span>
                 <span className={`r num ${a.chg24h >= 0 ? 'up' : 'down'}`}>{signedPct(a.chg24h)}</span>
