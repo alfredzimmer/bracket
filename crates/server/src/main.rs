@@ -9,6 +9,7 @@
 mod api;
 mod app;
 mod auth;
+mod bots;
 mod config;
 mod db;
 mod engine;
@@ -140,6 +141,7 @@ async fn main() {
         options::chains::start_option_feeds(&app).await;
         options::research::start_research(&app);
         options::hedger::start_hedger(&app);
+        bots::start_bots(&app);
     }
     spawn_loops(&app);
 

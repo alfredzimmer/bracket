@@ -1,6 +1,7 @@
-import { type ReactNode, useEffect, useState } from 'react';
-import { type DeskData, type DeskSeries, api } from '../api.ts';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
+import { type DeskData, type DeskSeries, type TraderFlow, api } from '../api.ts';
 import { compactUsd, dur, fmtPx, fmtWhen, usd } from '../format.ts';
+import { niceStep } from '../pricing.ts';
 import { TopNav } from './Nav.tsx';
 
 const VENUE: Record<string, string> = { derive: 'Derive', hypercall: 'Hypercall' };
@@ -9,64 +10,178 @@ const pctOrDash = (v: number | null, d = 1) => (v == null ? '—' : `${(v * 100)
 const signed = (v: number) => `${v >= 0 ? '+' : '−'}${usd(Math.abs(v))}`;
 const dec = (v: number) => (v >= 1000 ? 0 : v >= 10 ? 1 : 2);
 
-/** House P&L at settlement across prices: unhedged (stakes − payouts) and with the shadow hedge. */
+/** Width of an element, kept current as it resizes. */
+function useWidth<T extends HTMLElement>(): [React.RefObject<T | null>, number] {
+  const ref = useRef<T>(null);
+  const [w, setW] = useState(0);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => setW(el.clientWidth));
+    ro.observe(el);
+    setW(el.clientWidth);
+    return () => ro.disconnect();
+  }, []);
+  return [ref, w];
+}
+
+const money = (v: number) => `${v < 0 ? '−' : ''}$${usd(Math.abs(v))}`;
+const shortMoney = (v: number) => `${v < 0 ? '−' : ''}${compactUsd(Math.abs(v))}`;
+
+/** House profit or loss if the expiry settled at each price: as booked (stakes − payouts) and with the shadow
+ *  hedge. Hover for the numbers at any price. */
 function Profile({ s, now }: { s: DeskSeries; now: number }) {
+  const [box, W] = useWidth<HTMLDivElement>();
+  const [hover, setHover] = useState<number | null>(null);
   const sd = s.fwd * s.atmIv * Math.sqrt(Math.max(s.expiry - now, 60_000) / YEAR_MS);
-  const idx = s.grid.map((k, i) => i).filter(i => Math.abs(s.grid[i] - s.fwd) <= 4 * sd);
+  const idx = s.grid.map((_, i) => i).filter(i => Math.abs(s.grid[i] - s.fwd) <= 4 * sd);
   if (idx.length < 2) return null;
   const xs = idx.map(i => s.grid[i]);
   const unhedged = idx.map(i => s.stakes - s.liab[i]);
   const hedged = idx.map(i => s.cash + s.hedge[i] - s.liab[i]);
-  const W = 640, H = 170, P = 8;
-  const yMin = Math.min(...unhedged, ...hedged, -s.limit * 1.1, 0), yMax = Math.max(...unhedged, ...hedged, 0);
-  const x = (v: number) => P + ((v - xs[0]) / (xs.at(-1)! - xs[0])) * (W - 2 * P);
-  const y = (v: number) => P + ((yMax - v) / (yMax - yMin || 1)) * (H - 2 * P);
-  const line = (vs: number[]) => vs.map((v, i) => `${i ? 'L' : 'M'}${x(xs[i]).toFixed(1)},${y(v).toFixed(1)}`).join('');
+
+  const H = 210, L = 64, R = 14, T = 14, B = 26;
+  const pw = Math.max(W - L - R, 10), ph = H - T - B;
+  let yMin = Math.min(...unhedged, ...hedged, -s.limit * 1.1, 0), yMax = Math.max(...unhedged, ...hedged, 0);
+  const padY = (yMax - yMin) * 0.06 || 1;
+  yMin -= padY; yMax += padY;
+  const x = (v: number) => L + ((v - xs[0]) / (xs.at(-1)! - xs[0])) * pw;
+  const y = (v: number) => T + ((yMax - v) / (yMax - yMin)) * ph;
+  const path = (vs: number[]) => vs.map((v, i) => `${i ? 'L' : 'M'}${x(xs[i]).toFixed(1)},${y(v).toFixed(1)}`).join('');
+
+  const ys = niceStep((yMax - yMin) / 4);
+  const yTicks: number[] = [];
+  for (let v = Math.ceil(yMin / ys) * ys; v <= yMax; v += ys) yTicks.push(v);
+  const xsStep = niceStep((xs.at(-1)! - xs[0]) / Math.max(2, Math.floor(pw / 110)));
+  const xTicks: number[] = [];
+  for (let v = Math.ceil(xs[0] / xsStep) * xsStep; v <= xs.at(-1)!; v += xsStep) xTicks.push(v);
+  const pxDec = (v: number) => (v >= 100 ? 0 : v >= 1 ? 2 : 4);
+
+  const onMove = (e: React.PointerEvent<SVGSVGElement>) => {
+    const px = e.clientX - e.currentTarget.getBoundingClientRect().left;
+    if (px < L || px > L + pw) return setHover(null);
+    let best = 0;
+    for (let i = 1; i < xs.length; i++) if (Math.abs(x(xs[i]) - px) < Math.abs(x(xs[best]) - px)) best = i;
+    setHover(best);
+  };
+  const h = hover;
+
   return (
     <figure className="profile">
-      <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" role="img" aria-label="House profit or loss at each settlement price, with and without the shadow hedge">
-        <line x1={P} x2={W - P} y1={y(0)} y2={y(0)} className="pf-zero" />
-        <line x1={P} x2={W - P} y1={y(-s.limit)} y2={y(-s.limit)} className="pf-limit" />
-        <line x1={x(s.fwd)} x2={x(s.fwd)} y1={P} y2={H - P} className="pf-fwd" />
-        <path d={line(unhedged)} className="pf-unhedged" />
-        <path d={line(hedged)} className="pf-hedged" />
-      </svg>
-      <figcaption>
-        <span><i className="sw pf-u" />Unhedged</span>
+      <figcaption className="pf-head">
+        <b>P&L at settlement, by settlement price</b>
         <span><i className="sw pf-h" />With shadow hedge</span>
-        <span><i className="sw pf-l" />−limit ({compactUsd(s.limit)})</span>
-        <span className="num muted">{fmtPx(xs[0], 0)} … {fmtPx(xs.at(-1)!, 0)} (forward ±4σ)</span>
+        <span><i className="sw pf-u" />Bets only</span>
+        <span><i className="sw pf-l" />Loss limit</span>
       </figcaption>
+      <div className="pf-box" ref={box}>
+        {W > 0 && (
+          <svg width={W} height={H} onPointerMove={onMove} onPointerLeave={() => setHover(null)}
+            role="img" aria-label={`${s.sym} house profit or loss at each settlement price from ${fmtPx(xs[0], 0)} to ${fmtPx(xs.at(-1)!, 0)}, with and without the shadow hedge`}>
+            {yTicks.map(v => (
+              <g key={v}>
+                <line x1={L} x2={L + pw} y1={y(v)} y2={y(v)} className={v === 0 ? 'pf-zero' : 'pf-grid'} />
+                <text x={L - 8} y={y(v)} className="pf-ax" textAnchor="end" dominantBaseline="middle">{shortMoney(v)}</text>
+              </g>
+            ))}
+            {xTicks.map(v => (
+              <text key={v} x={x(v)} y={H - 8} className="pf-ax" textAnchor="middle">{fmtPx(v, pxDec(xsStep))}</text>
+            ))}
+            <line x1={L} x2={L + pw} y1={y(-s.limit)} y2={y(-s.limit)} className="pf-limit" />
+            <text x={L + pw - 4} y={y(-s.limit) - 5} className="pf-note pf-note-limit" textAnchor="end">−{compactUsd(s.limit)} limit</text>
+            <line x1={x(s.fwd)} x2={x(s.fwd)} y1={T} y2={T + ph} className="pf-fwd" />
+            <text x={x(s.fwd) + 5} y={T + 10} className="pf-note">forward {fmtPx(s.fwd, pxDec(s.fwd))}</text>
+            <path d={path(unhedged)} className="pf-unhedged" />
+            <path d={path(hedged)} className="pf-hedged" />
+            {h != null && (
+              <g>
+                <line x1={x(xs[h])} x2={x(xs[h])} y1={T} y2={T + ph} className="pf-cross" />
+                <circle cx={x(xs[h])} cy={y(unhedged[h])} r={4} className="pf-dot-u" />
+                <circle cx={x(xs[h])} cy={y(hedged[h])} r={4} className="pf-dot-h" />
+              </g>
+            )}
+          </svg>
+        )}
+        {h != null && (
+          <div className="pf-tip" style={{ left: Math.min(x(xs[h]) + 12, W - 190), top: T }}>
+            <div className="muted">Settles at <b className="num">{fmtPx(xs[h], pxDec(xs[h]))}</b></div>
+            <div><i className="sw pf-h" />With hedge <b className={`num ${hedged[h] >= 0 ? 'up' : 'down'}`}>{money(hedged[h])}</b></div>
+            <div><i className="sw pf-u" />Bets only <b className={`num ${unhedged[h] >= 0 ? 'up' : 'down'}`}>{money(unhedged[h])}</b></div>
+          </div>
+        )}
+      </div>
     </figure>
   );
 }
 
-function SeriesCard({ s, now }: { s: DeskSeries; now: number }) {
-  const stat = (k: string, v: ReactNode, title?: string, cls = '') => (
-    <div className="dk-stat" title={title}><span className="k">{k}</span><span className={`v num ${cls}`}>{v}</span></div>
+/** Worst loss at any settlement price against the per-expiry limit, with and without the hedge. */
+function RiskBar({ s }: { s: DeskSeries }) {
+  const hedged = Math.max(0, s.worstHedged), unhedged = Math.max(0, s.worstUnhedged);
+  const scale = Math.max(hedged, unhedged, s.limit) * 1.12 || 1;
+  const over = hedged > s.limit;
+  const at = (v: number) => `${(v / scale) * 100}%`;
+  return (
+    <div className="risk">
+      <div className="risk-k">
+        <span>Worst case at settlement</span>
+        {over ? <span className="pill st-lost">over limit</span> : <span className="pill st-won">within limit</span>}
+      </div>
+      <div className="risk-v num">
+        {hedged > 0 ? <>lose <b className={over ? 'down' : ''}>{money(hedged)}</b></> : <b className="up">no loss at any price</b>}
+        <span className="muted"> with hedge · {unhedged > 0 ? `${money(unhedged)} bets only` : 'no loss bets only'}</span>
+      </div>
+      <div className="risk-bar" role="img" aria-label={`Worst loss ${money(hedged)} with hedge, ${money(unhedged)} without, limit ${money(s.limit)}`}>
+        <span className={`risk-fill${over ? ' over' : ''}`} style={{ width: at(hedged) }} />
+        <span className="risk-mark" style={{ left: at(unhedged) }} title={`Bets only: ${money(unhedged)}`} />
+        <span className="risk-limit" style={{ left: at(s.limit) }} title={`Limit ${money(s.limit)}`} />
+      </div>
+      <div className="risk-legend"><span><i className="sw risk-sw-fill" />with hedge</span><span><i className="sw risk-sw-mark" />bets only</span><span><i className="sw risk-sw-limit" />limit {compactUsd(s.limit)}</span></div>
+    </div>
   );
+}
+
+const stat = (k: string, v: ReactNode, title?: string, cls = '') => (
+  <div className="dk-stat" title={title}><span className="k">{k}</span><span className={`v num ${cls}`}>{v}</span></div>
+);
+
+function SeriesCard({ s, now }: { s: DeskSeries; now: number }) {
   return (
     <article className="dk-card">
       <header>
         <b>{s.sym}</b>
-        <span className="muted">{fmtWhen(s.expiry)} · {VENUE[s.venue]} · in {dur(s.expiry - now)}</span>
+        <span className="muted">settles {fmtWhen(s.expiry)} · in {dur(s.expiry - now)} · {VENUE[s.venue]} options</span>
         {!s.open && <span className="pill st-closed">closed for settlement</span>}
       </header>
-      <div className="dk-stats">
-        {stat('Bets', s.bets)}
-        {stat('Stakes', usd(s.stakes))}
-        {stat('Liability (mark)', usd(s.liabValue), 'What open bets are worth at option marks')}
-        {stat('Hedge P&L (mark)', signed(s.hedgePnl), 'Shadow positions at marks (perp at the forward) minus what they cost, less fees', s.hedgePnl >= 0 ? 'up' : 'down')}
-        {stat('P&L (mark)', signed(s.pnl), 'Cash + hedge value − liability value', s.pnl >= 0 ? 'up' : 'down')}
-        {stat('Worst case, never hedged', signed(-s.worstUnhedged), 'Worst house result at settlement had the house never hedged. It ignores hedge costs already paid, so after the book changes it can look better than the hedged figure.', s.worstUnhedged > s.limit ? 'down' : '')}
-        {stat('Worst case, hedged', signed(-s.worstHedged), 'Worst house result at settlement with the shadow hedge', s.worstHedged > s.limit ? 'down' : '')}
-        {stat('Hedge fees', usd(s.fees), 'Simulated Derive taker fees, including the $0.50 per order')}
-        {stat('Spread paid', usd(s.slippage), 'Σ (fill − mark) × qty: the cost of crossing the bid/ask')}
+      <div className="dk-top">
+        <div className="dk-pnl" title="Cash in hand + hedges at option marks − what open bets are worth at option marks">
+          <span className="k">House P&L now</span>
+          <span className={`big num ${s.pnl >= 0 ? 'up' : 'down'}`}>{money(s.pnl)}</span>
+          <span className="muted">if every bet and hedge were closed at today's option prices</span>
+        </div>
+        <RiskBar s={s} />
+      </div>
+      <div className="dk-groups">
+        <div className="dk-group">
+          <span className="dk-gk">Bets</span>
+          <div className="dk-stats">
+            {stat('Open bets', s.bets)}
+            {stat('Stakes taken', money(s.stakes))}
+            {stat('Owed at marks', money(s.liabValue), 'What the open bets are worth to the bettors right now, at option marks')}
+          </div>
+        </div>
+        <div className="dk-group">
+          <span className="dk-gk">Shadow hedge</span>
+          <div className="dk-stats">
+            {stat('Hedge P&L', money(s.hedgePnl), 'Shadow positions at marks (perp at the forward) minus what they cost, less fees', s.hedgePnl >= 0 ? 'up' : 'down')}
+            {stat('Fees paid', money(s.fees), 'Simulated Derive taker fees, including the $0.50 per order')}
+            {stat('Spread paid', money(s.slippage), 'Σ (fill − mark) × qty: the cost of crossing the bid/ask')}
+          </div>
+        </div>
       </div>
       <Profile s={s} now={now} />
       {s.positions.length > 0 && (
         <div className="tbl-wrap"><table className="narrow">
-          <thead><tr><th>Shadow position</th><th className="r">Qty</th><th className="r">Avg price</th><th className="r">Mark</th><th className="r">P&L</th></tr></thead>
+          <thead><tr><th>Hedge position</th><th className="r">Qty</th><th className="r">Avg price</th><th className="r">Mark</th><th className="r">P&L</th></tr></thead>
           <tbody>
             {s.positions.filter(p => Math.abs(p.qty) > 1e-9).map(p => (
               <tr key={p.instrument}>
@@ -81,6 +196,84 @@ function SeriesCard({ s, now }: { s: DeskSeries; now: number }) {
         </table></div>
       )}
     </article>
+  );
+}
+
+/** What each simulated trading style does (see crates/server/src/bots.rs). */
+const STYLE_INFO: Record<string, string> = {
+  human: 'People using the app',
+  scalper: 'Tight ranges on the nearest expiry, out within the hour',
+  degen: 'Random expiry, side, width and size',
+  trend: 'Leans the way the market moved in the last 24h',
+  fader: 'Leans against the last 24h move',
+  farmer: 'Wide inside ranges: wins often, pays little, big stakes',
+  breakout: 'Outside bets: paid if the price breaks out of a band',
+  lotto: 'Narrow ranges far from the price: long shots, tiny stakes',
+  closer: 'Takes profit at +40%, cuts losses at −60%',
+  weekly: 'Only expiries 5+ days out, held to settlement',
+  whale: 'Rare, very large bets',
+};
+
+/** The house's result against each kind of trader. */
+function Traders({ rows }: { rows: TraderFlow[] }) {
+  if (rows.length === 0) return <p className="empty">No options-backed bets yet. Start the server with BOTS=120 for simulated traders.</p>;
+  const tot = rows.reduce((a, r) => ({ bets: a.bets + r.bets, open: a.open + r.openBets, stakes: a.stakes + r.stakes, realized: a.realized + r.realized, openPnl: a.openPnl + r.openPnl, traders: a.traders + r.traders }),
+    { bets: 0, open: 0, stakes: 0, realized: 0, openPnl: 0, traders: 0 });
+  const cell = (v: number) => <td className={`r num ${v >= 0 ? 'up' : 'down'}`}>{money(v)}</td>;
+  return (
+    <div className="tbl-wrap"><table>
+      <thead><tr>
+        <th>Style</th><th>What they do</th><th className="r">Traders</th><th className="r">Bets</th><th className="r">Open</th><th className="r">Staked</th>
+        <th className="r" title="Average multiplier: higher means longer shots">Avg mult</th>
+        <th className="r" title="House result on settled and closed bets: stakes − payouts">House settled</th>
+        <th className="r" title="House result on open bets if valued at option marks now: stakes − value">House open</th>
+        <th className="r">House total</th>
+      </tr></thead>
+      <tbody>
+        {rows.map(r => (
+          <tr key={r.style}>
+            <td><b>{r.style}</b></td>
+            <td className="muted">{STYLE_INFO[r.style] ?? ''}</td>
+            <td className="r num">{r.traders}</td>
+            <td className="r num">{r.bets}</td>
+            <td className="r num">{r.openBets}</td>
+            <td className="r num">{money(r.stakes)}</td>
+            <td className="r num">{r.avgMult.toFixed(2)}×</td>
+            {cell(r.realized)}{cell(r.openPnl)}{cell(r.pnl)}
+          </tr>
+        ))}
+        <tr className="tot">
+          <td><b>All</b></td><td /><td className="r num">{tot.traders}</td><td className="r num">{tot.bets}</td><td className="r num">{tot.open}</td><td className="r num">{money(tot.stakes)}</td><td />
+          {cell(tot.realized)}{cell(tot.openPnl)}{cell(tot.realized + tot.openPnl)}
+        </tr>
+      </tbody>
+    </table></div>
+  );
+}
+
+/** The whole house at a glance: every live expiry added up, plus what settled expiries made. */
+function Overview({ d }: { d: DeskData }) {
+  const live = d.series;
+  const sum = (f: (s: DeskSeries) => number) => live.reduce((a, s) => a + f(s), 0);
+  const worst = sum(s => Math.max(0, s.worstHedged));
+  const over = live.filter(s => s.worstHedged > s.limit).length;
+  const settled = d.results.reduce((a, r) => a + r.stakes - r.paid_out + r.hedge_payoff - r.hedge_cost - r.hedge_fees, 0);
+  const tile = (k: string, v: ReactNode, sub: ReactNode, title: string, cls = '') => (
+    <div className="ov-tile" title={title}>
+      <span className="k">{k}</span>
+      <span className={`v num ${cls}`}>{v}</span>
+      <span className="sub">{sub}</span>
+    </div>
+  );
+  const pnl = sum(s => s.pnl);
+  return (
+    <div className="ov">
+      {tile('House P&L now', money(pnl), `across ${live.filter(s => s.bets > 0).length} expiries with bets`, 'Sum over live expiries of cash + hedges − open bets, all at option marks', pnl >= 0 ? 'up' : 'down')}
+      {tile('Open bets', sum(s => s.bets), `${money(sum(s => s.stakes))} staked`, 'Open options-backed bets and the stakes the house holds for them')}
+      {tile('Worst case', worst > 0 ? `−${money(worst)}` : '$0.00', over ? <span className="down">{over} {over === 1 ? 'expiry' : 'expiries'} over the limit</span> : 'every expiry within the limit', 'Each expiry\'s worst loss at settlement with its hedge, added up (the worst price for each, independently)', over ? 'down' : '')}
+      {tile('Hedging cost', money(sum(s => s.fees + s.slippage)), `${money(sum(s => s.fees))} fees · ${money(sum(s => s.slippage))} spread`, 'What the shadow hedger has given up so far on live expiries: venue fees plus crossing the bid/ask')}
+      {tile('Settled P&L', money(settled), `${d.results.length} settled ${d.results.length === 1 ? 'expiry' : 'expiries'}, with hedges`, 'House result on expiries that have settled: stakes − payouts + what the hedge made', settled >= 0 ? 'up' : 'down')}
+    </div>
   );
 }
 
@@ -107,6 +300,16 @@ export function Desk() {
       {err && <div className="banner">{err}</div>}
       {!d ? <p className="empty">Loading the desk…</p> : (
         <>
+          <section className="dk-sec">
+            <div className="panel-h"><b>House overview</b><span className="num">live · refreshes every 10 s</span></div>
+            <Overview d={d} />
+          </section>
+
+          <section className="dk-sec">
+            <div className="panel-h"><b>House vs each kind of trader</b><span className="num">options-backed bets, positive = the house is up · before hedging costs (see the overview)</span></div>
+            <Traders rows={d.traders} />
+          </section>
+
           <section className="dk-sec">
             <div className="panel-h"><b>House book · shadow hedger</b><span className="num">limit {compactUsd(d.riskLimit)} worst-case loss per expiry</span></div>
             <ol className="dk-steps">

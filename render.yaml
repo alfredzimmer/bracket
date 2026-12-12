@@ -15,6 +15,9 @@ services:
       # The copy of the app on alfredz.me/bracket calls this API from the browser (see scripts/build-site.mjs).
       - key: CORS_ORIGINS
         value: https://alfredz.me
+      # 120 simulated traders with different styles, so the house book always has flow (see README, "Bots").
+      - key: BOTS
+        value: "120"
       # Supabase Postgres: the Session pooler connection string (Project → Connect → Session pooler), which works
       # over IPv4. Set these in the Render dashboard; they're not stored in this file.
       - key: DATABASE_URL

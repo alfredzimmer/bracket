@@ -141,7 +141,14 @@ export interface DeskResult {
   hedge_payoff: number; hedge_cost: number; hedge_fees: number; t: number;
 }
 
-export interface DeskData { t: number; riskLimit: number; spreads: SpreadRow[]; series: DeskSeries[]; fills: DeskFill[]; results: DeskResult[] }
+/** Options-backed flow from one trader style ("human" for people), from the house's side. */
+export interface TraderFlow {
+  style: string; traders: number; bets: number; openBets: number; stakes: number; avgMult: number;
+  /** House result on finished bets (stakes − payouts), on open bets at option marks (stakes − value), and both. */
+  realized: number; openPnl: number; pnl: number;
+}
+
+export interface DeskData { t: number; riskLimit: number; traders: TraderFlow[]; spreads: SpreadRow[]; series: DeskSeries[]; fills: DeskFill[]; results: DeskResult[] }
 
 /** A recent bet from anyone, for the tape. */
 export interface RecentBet { id: number; sym: string; side: 'in' | 'out'; lo: number; hi: number; mult: number; stake: number; kind: string; t: number; name: string }

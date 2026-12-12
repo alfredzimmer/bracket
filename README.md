@@ -154,6 +154,19 @@ anonymous account in that browser. Without `SUPABASE_URL` and `SUPABASE_ANON_KEY
 
 Code: `crates/server/src/auth.rs`, `engine::login`, `web/src/auth.ts`, `web/src/components/Account.tsx`.
 
+### Bots
+
+`BOTS=<count>` runs simulated traders, so the house book has flow even with no visitors. Each bot is an ordinary
+paper account (named after its style, like `scalper-007`) and bets through the same code as people, on the
+Derive-backed expiries only. Ten styles, in fixed proportions: scalpers (tight ranges, nearest expiry, out within the
+hour), degens (random everything), trend followers and faders (leaning with or against the last 24 hours), farmers
+(wide, low-paying ranges with big stakes), breakout traders (outside bets), lotto players (narrow long shots), closers
+(take profit at +40%, stop at −60%), weekly holders and whales. Each bot also gets its own lean, stake size, pace and
+favourite markets, derived from its id so they survive restarts. A bot that goes broke with nothing open resets, like
+pressing Reset. Bots are tagged in `users.bot_style`, and the Desk shows the house's result against each style.
+
+Code: `crates/server/src/bots.rs`.
+
 ### House pool
 
 Stakes go into one pool and payouts come out of it. A bet is refused if its payout is over 0.5% of the pool, or if the
@@ -268,6 +281,7 @@ All optional, set as environment variables.
 | `DATABASE_URL` | `postgres://localhost/bracket` | Postgres connection string. In production, Supabase's Session pooler URL |
 | `DB_MAX_CONNS` | `5` | Database connection pool size |
 | `SUPABASE_URL` / `SUPABASE_ANON_KEY` | unset | Supabase project URL and anon key. Both set: logins are on |
+| `BOTS` | `0` | Number of simulated traders betting on the options-backed expiries (the public deploy runs 120) |
 | `ADMIN_EMAILS` | unset | Comma-separated emails of logins that are admins. Only admins see and can open the Desk |
 | `TEST_DATABASE_URL` | `postgres://localhost/bracket_test` | Database the tests use (each run gets fresh schemas) |
 | `START_BALANCE` | `10000` | Demo USDC for new accounts |

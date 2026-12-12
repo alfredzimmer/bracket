@@ -28,6 +28,8 @@ pub struct Config {
     pub supabase_anon_key: Option<String>,
     /// Emails (lowercase) of logins that are admins: they can open the Desk. From ADMIN_EMAILS, comma-separated.
     pub admin_emails: Vec<String>,
+    /// Simulated traders betting on the options-backed expiries (BOTS=<count>); 0 turns them off.
+    pub bots: usize,
     /// Serve the built site from `dist_dir` (production).
     pub prod: bool,
     pub dist_dir: String,
@@ -106,6 +108,7 @@ impl Config {
                 .collect(),
             prod: env::var("NODE_ENV").is_ok_and(|v| v == "production") || flag("PROD"),
             dist_dir: env::var("DIST_DIR").unwrap_or_else(|_| "dist".into()),
+            bots: int("BOTS", 0).clamp(0, 1000) as usize,
             sim_only: flag("SIM_ONLY"),
             start_balance: num("START_BALANCE", 10_000.0),
             pool_start: num("POOL_START", 2_000_000.0),

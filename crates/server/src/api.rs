@@ -170,14 +170,57 @@ async fn desk(app: &App) -> ApiResult<Value> {
     )
     .fetch_all(&mut *c)
     .await?;
+    let traders = trader_flow(app, &mut c, now).await?;
     Ok(json!({
         "t": now,
         "riskLimit": app.cfg.risk_limit,
+        "traders": traders,
         "spreads": spread_summary(&mut c, now - 24 * 3_600_000).await?,
         "series": series,
         "fills": fills,
         "results": results,
     }))
+}
+
+/// Options-backed flow by trader style ("human" for people), from the house's side: what settled and closed bets
+/// made it (stakes − payouts), and what open ones are worth to it at option marks (stakes − value).
+async fn trader_flow(app: &App, c: &mut sqlx::PgConnection, now: i64) -> ApiResult<Vec<Value>> {
+    use sqlx::{FromRow, Row};
+    type Agg = (String, i64, i64, i64, i64, f64);
+    let agg: Vec<Agg> = sqlx::query_as(
+        "SELECT COALESCE(u.bot_style, 'human'), COUNT(DISTINCT u.id), COUNT(*),
+           COALESCE(SUM(b.stake), 0)::BIGINT,
+           COALESCE(SUM(b.stake - COALESCE(b.returned, 0)) FILTER (WHERE b.status <> 'open'), 0)::BIGINT,
+           COALESCE(AVG(b.mult), 0)::FLOAT8
+         FROM bets b JOIN users u ON u.id = b.user_id WHERE b.kind = 'opt' GROUP BY 1",
+    )
+    .fetch_all(&mut *c)
+    .await?;
+    let rows = sqlx::query(
+        "SELECT b.*, COALESCE(u.bot_style, 'human') AS style FROM bets b JOIN users u ON u.id = b.user_id
+         WHERE b.kind = 'opt' AND b.status = 'open'",
+    )
+    .fetch_all(&mut *c)
+    .await?;
+    let mut open: std::collections::HashMap<String, (i64, f64)> = Default::default();
+    for r in &rows {
+        let b = crate::db::BetRow::from_row(r)?;
+        let e = open.entry(r.try_get::<String, _>("style")?).or_default();
+        e.0 += 1;
+        e.1 += usd(b.stake) - usd(b.payout) * engine::live_win_prob(app, &b, now);
+    }
+    let mut out: Vec<Value> = agg
+        .into_iter()
+        .map(|(style, traders, bets, stakes, realized, avg_mult)| {
+            let (open_bets, open_pnl) = open.get(&style).copied().unwrap_or_default();
+            json!({
+                "style": style, "traders": traders, "bets": bets, "openBets": open_bets, "stakes": usd(stakes),
+                "avgMult": avg_mult, "realized": usd(realized), "openPnl": open_pnl, "pnl": usd(realized) + open_pnl,
+            })
+        })
+        .collect();
+    out.sort_by(|a, b| b["bets"].as_i64().cmp(&a["bets"].as_i64()));
+    Ok(out)
 }
 
 /* ---------- handlers ---------- */

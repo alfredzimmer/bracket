@@ -356,7 +356,7 @@ pub async fn place_bet(app: &App, user_id: &str, inp: &PlaceInput) -> ApiResult<
 }
 
 /// Current value of $1 of this bet's payout: the options market's price for opt bets, the model's for the rest.
-fn live_win_prob(app: &App, b: &BetRow, now: i64) -> f64 {
+pub fn live_win_prob(app: &App, b: &BetRow, now: i64) -> f64 {
     if b.kind == BetKind::Opt {
         let Some(venue) = asset_by_sym(&b.sym).and_then(|a| a.opt) else { return b.prob };
         let Some(curve) = app.chains.get(venue, &b.sym, b.expires_at).and_then(|ch| curve_of(&ch)) else {
