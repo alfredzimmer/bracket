@@ -313,8 +313,25 @@ tr.you td { background: color-mix(in srgb, var(--accent) 7%, transparent); }
   .main { grid-template-columns: minmax(0, 1fr) 330px; }
   .ladder { grid-column: 1 / -1; order: 3; border-left: 0; border-top: 1px solid var(--line); }
   .lad-rows { max-height: 300px; }
+  .pos { grid-column: 1 / -1; order: 4; border-left: 0; border-top: 1px solid var(--line); }
 }
 
+/* trade: one screen, no page scroll. Chart | ladder on top, bets below them, the ticket down the right edge.
+   Each panel scrolls inside itself when it runs out of room. */
+@media (min-width: 1000px) {
+  .app.term { height: 100vh; height: 100dvh; overflow: hidden; }
+  .term .main { flex: 1; min-height: 0; border-bottom: 0;
+    grid-template-columns: minmax(0, 1fr) clamp(230px, 19vw, 290px) clamp(300px, 24vw, 340px);
+    grid-template-rows: minmax(0, 1fr) minmax(150px, 30%); }
+  .term .chart-wrap { grid-column: 1; grid-row: 1; min-height: 0; }
+  .term .chart { height: auto; min-height: 0; flex: 1; }
+  .term .ladder { grid-column: 2; grid-row: 1; order: 0; min-height: 0; border-top: 0; border-left: 1px solid var(--line); }
+  .term .lad-rows { max-height: none; min-height: 0; }
+  .term .ticket { grid-column: 3; grid-row: 1 / 3; min-height: 0; overflow-y: auto; }
+  .term .pos { grid-column: 1 / 3; grid-row: 2; order: 0; min-height: 0; display: flex; flex-direction: column; border-left: 0; border-top: 1px solid var(--line); padding-bottom: 0; }
+  .term .pos .tbl-wrap { flex: 1; min-height: 0; overflow: auto; }
+  .term .pos th { position: sticky; top: 0; background: var(--bg); z-index: 1; }
+}
 @media (max-width: 900px) {
   .picker-foot { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .picker-foot .pk-range, .picker-foot .btn { grid-column: 1 / -1; }

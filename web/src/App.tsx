@@ -176,7 +176,7 @@ function Terminal({ b, account }: { b: BracketState; account: Account }) {
     : modelRows(asset.price, asset.vol, msLeft, step, rdec);
 
   return (
-    <div className="app">
+    <div className="app term">
       <TopNav
         active="trade"
         right={<>
@@ -279,9 +279,9 @@ function Terminal({ b, account }: { b: BracketState; account: Account }) {
             balance={account.balance} onPlaced={onAccount}
           />
         )}
+        <Positions account={account} assets={b.assets} opt={b.opt} now={now} onAccount={onAccount} onError={m => toast(m, 'err')} />
       </main>
 
-      <Positions account={account} assets={b.assets} opt={b.opt} now={now} onAccount={onAccount} onError={m => toast(m, 'err')} />
 
       <div className="toasts" aria-live="polite">
         {toasts.map(t => <div key={t.id} className={`toast ${t.kind}`}>{t.msg}</div>)}
