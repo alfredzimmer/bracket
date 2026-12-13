@@ -261,7 +261,7 @@ async fn admin_bets(State(app): State<Shared>, h: HeaderMap) -> ApiResult<Respon
     require_admin(&app, &h).await?;
     let now = now_ms();
     let rows = sqlx::query(
-        "SELECT b.*, u.name AS trader, u.bot_style FROM bets b JOIN users u ON u.id = b.user_id
+        "SELECT b.*, u.name AS trader FROM bets b JOIN users u ON u.id = b.user_id
          WHERE b.status = 'open' ORDER BY b.created_at DESC",
     )
     .fetch_all(&app.db.pool)
@@ -273,7 +273,6 @@ async fn admin_bets(State(app): State<Shared>, h: HeaderMap) -> ApiResult<Respon
         out.push(json!({
             "bet": b.to_bet(),
             "trader": r.try_get::<String, _>("trader")?,
-            "style": r.try_get::<Option<String>, _>("bot_style")?.unwrap_or_else(|| "human".into()),
             "value": value,
         }));
     }

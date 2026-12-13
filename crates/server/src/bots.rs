@@ -1,7 +1,7 @@
 //! Simulated traders, so the house book has flow to watch. BOTS=<count> creates that many paper accounts, each with a
 //! trading style and a personality of its own (bias, stake size, pace, favourite markets), and has them bet on the
-//! options-backed expiries through the same code path as people. They're tagged in `users.bot_style`, so the Desk can
-//! show what each style does to the house.
+//! options-backed expiries through the same code path as people. They're tagged in `users.bot_style`, which is how the
+//! engine finds them, and each one's style, again after a restart.
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};

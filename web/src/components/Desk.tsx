@@ -2,6 +2,7 @@ import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { type AdminBet, type DeskData, type DeskSeries, api } from '../api.ts';
 import { compactUsd, dur, fmtPx, fmtWhen, usd } from '../format.ts';
 import { niceStep } from '../pricing.ts';
+import { Dropdown } from './Dropdown.tsx';
 import { TopNav } from './Nav.tsx';
 
 const VENUE: Record<string, string> = { derive: 'Derive', hypercall: 'Hypercall' };
@@ -325,7 +326,6 @@ function AllBets() {
   const [rows, setRows] = useState<AdminBet[] | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [sym, setSym] = useState('all');
-  const [style, setStyle] = useState('all');
   const [q, setQ] = useState('');
   const [sort, setSort] = useState<BetSort>('new');
   const [shown, setShown] = useState(PAGE);
@@ -340,16 +340,15 @@ function AllBets() {
     const i = setInterval(load, 15_000);
     return () => { alive = false; clearInterval(i); };
   }, []);
-  useEffect(() => setShown(PAGE), [sym, style, q, sort]);
+  useEffect(() => setShown(PAGE), [sym, q, sort]);
 
   const syms = useMemo(() => [...new Set(rows?.map(r => r.bet.sym))].sort(), [rows]);
-  const styles = useMemo(() => [...new Set(rows?.map(r => r.style))].sort(), [rows]);
   const list = useMemo(() => {
     const term = q.trim().toLowerCase();
-    const f = (rows ?? []).filter(r => (sym === 'all' || r.bet.sym === sym) && (style === 'all' || r.style === style) && (!term || r.trader.toLowerCase().includes(term)));
+    const f = (rows ?? []).filter(r => (sym === 'all' || r.bet.sym === sym) && (!term || r.trader.toLowerCase().includes(term)));
     const key = (r: AdminBet) => sort === 'payout' ? r.bet.payout : sort === 'stake' ? r.bet.stake : sort === 'value' ? r.value : sort === 'expiry' ? -r.bet.expiresAt : r.bet.createdAt;
     return f.sort((a, b) => key(b) - key(a));
-  }, [rows, sym, style, q, sort]);
+  }, [rows, sym, q, sort]);
   const tot = list.reduce((a, r) => ({ stake: a.stake + r.bet.stake, payout: a.payout + r.bet.payout, value: a.value + r.value }), { stake: 0, payout: 0, value: 0 });
 
   if (err) return <div className="banner">{err}</div>;
@@ -357,12 +356,10 @@ function AllBets() {
   return (
     <>
       <div className="ab-bar">
-        <select value={sym} onChange={e => setSym(e.target.value)} aria-label="Market">
-          <option value="all">All markets</option>{syms.map(s => <option key={s}>{s}</option>)}
-        </select>
-        <select value={style} onChange={e => setStyle(e.target.value)} aria-label="Trader type">
-          <option value="all">All traders</option>{styles.map(s => <option key={s}>{s}</option>)}
-        </select>
+        <Dropdown
+          label="Market" className="ab-mkt" value={sym} onChange={setSym}
+          options={[{ value: 'all', label: 'All' }, ...syms.map(s => ({ value: s, label: s }))]}
+        />
         <input placeholder="Find a trader" value={q} onChange={e => setQ(e.target.value)} aria-label="Find a trader" />
         <div className="seg" role="radiogroup" aria-label="Sort">
           <span className="seg-k">Sort</span>
@@ -374,20 +371,19 @@ function AllBets() {
       </div>
       <div className="tbl-wrap ab-wrap"><table>
         <thead><tr>
-          <th>Opened</th><th>Trader</th><th>Type</th><th>Market</th><th>Settles</th><th>Side</th><th className="r">Range</th>
+          <th>Opened</th><th>Trader</th><th>Market</th><th>Settles</th><th>Side</th><th className="r">Range</th>
           <th className="r">Stake</th><th className="r">Mult</th><th className="r">Payout</th>
           <th className="r" title="What the bet is worth to the trader now, at option marks (the model's price for practice bets)">Worth now</th>
           <th className="r" title="Stake − worth now: positive when the house is ahead on this bet">House</th>
         </tr></thead>
         <tbody>
-          {list.slice(0, shown).map(({ bet: b, trader, style: st, value }) => {
+          {list.slice(0, shown).map(({ bet: b, trader, value }) => {
             const d = b.lo >= 100 ? 0 : b.lo >= 1 ? 2 : 4;
             const house = b.stake - value;
             return (
               <tr key={b.id}>
                 <td className="num muted">{dur(now - b.createdAt)} ago</td>
                 <td className="num">{trader}</td>
-                <td className={st === 'human' ? '' : 'muted'}>{st}</td>
                 <td><b>{b.sym}</b>{b.kind === 'model' && <span className="muted"> practice</span>}</td>
                 <td className="num muted">{fmtWhen(b.expiresAt)}</td>
                 <td><span className={`pill ${b.side}`}>{b.side === 'in' ? 'Inside' : 'Outside'}</span></td>

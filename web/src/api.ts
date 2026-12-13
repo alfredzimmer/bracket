@@ -162,8 +162,8 @@ export interface DeskResult {
 
 export interface DeskData { t: number; riskLimit: number; spreads: SpreadRow[]; series: DeskSeries[]; fills: DeskFill[]; results: DeskResult[] }
 
-/** An open bet as the admin sees it: who placed it, their style ("human" for people), and its value now. */
-export interface AdminBet { bet: Bet; trader: string; style: string; value: number }
+/** An open bet as the admin sees it: who placed it and its value now. */
+export interface AdminBet { bet: Bet; trader: string; value: number }
 
 /** A recent bet from anyone, for the tape. */
 export interface RecentBet { id: number; sym: string; side: 'in' | 'out'; lo: number; hi: number; mult: number; stake: number; kind: string; t: number; name: string }
