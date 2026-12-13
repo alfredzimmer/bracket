@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
 use base64::Engine as _;
-use pricing::markets::{asset_by_sym, is_series, next_expiry};
+use pricing::markets::{asset_by_sym, is_series, next_expiry, opt_venue};
 use pricing::model::{QuoteInput, is_win, mark_value, quote, sigma, win_prob};
 use pricing::options::{
     opt_mark_value, parse_opt_series, range_fair, range_mark_value, range_quote, range_shape, range_value,
@@ -449,10 +449,7 @@ async fn settlement_price(app: &Shared, st: &Settler, sym: &str, expires_at: i64
     }
     // No tick since expiry in memory. Live markets can look it up; otherwise wait, then refund.
     let key = format!("{sym}:{expires_at}");
-    if m.source() != pricing::types::PriceSource::Sim
-        && now - expires_at > 15_000
-        && st.fetching.lock().unwrap_or_else(|e| e.into_inner()).insert(key.clone())
-    {
+    if now - expires_at > 15_000 && st.fetching.lock().unwrap_or_else(|e| e.into_inner()).insert(key.clone()) {
         let (app, sym) = (app.clone(), sym.to_string());
         tokio::spawn(async move {
             if let Some(p) = fetch_price_at(&app, &m, expires_at).await {
@@ -544,11 +541,11 @@ async fn settle_opt_due(app: &Shared, st: &Settler, now: i64) -> DbResult<()> {
             .bind(now)
             .fetch_all(&app.db.pool)
             .await?;
-    due.extend(held.into_iter().filter(|(s, _)| asset_by_sym(s).is_some_and(|a| a.opt.is_some())));
+    due.extend(held.into_iter().filter(|(s, _)| opt_venue(s).is_some()));
     due.sort();
     due.dedup();
     for (sym, expires_at) in due {
-        let Some(venue) = asset_by_sym(&sym).and_then(|a| a.opt) else { continue };
+        let Some(venue) = opt_venue(&sym) else { continue };
         let Some(px) = opt_settlement_price(app, st, venue, &sym, expires_at, now).await? else { continue };
         let mut t = app.db.money_tx().await?;
         let bets: Vec<BetRow> =

@@ -1,7 +1,7 @@
 # { bracket }
 
-Bet where prices settle. Pick one of 14 markets (crypto from BTC to PUMP, the S&P 500 and Nasdaq 100, NVDA, gold
-and oil) and a date, draw a price range, and if the settlement price lands inside
+Bet where prices settle. Pick one of 7 markets (BTC, ETH, the S&P 500 and Nasdaq 100, NVDA, gold and oil: the ones
+Derive lists options for) and a date, draw a price range, and if the settlement price lands inside
 it (or outside it, if you bet that way) you get paid stake × multiplier.
 
 The odds come from the real options market. Behind the scenes the house turns every bet into a set of
@@ -53,7 +53,7 @@ Other commands: `pnpm test` (Rust tests + typecheck), `pnpm gen:types` (TypeScri
 
 ## What the user sees
 
-1. **Pick a market and a date.** BTC, ETH and SOL use the expiries Derive lists: 08:00 UTC dailies and Friday weeklies,
+1. **Pick a market and a date.** Each market uses the expiries Derive lists, such as 08:00 UTC dailies and Friday weeklies,
    out to 30 days.
 2. **Draw a range.** Drag on the chart, click ladder rows, or type any two prices.
 3. **Get a quote.** The ticket shows the chance of landing in the range, the multiplier, and the payout. "How this is
@@ -66,10 +66,11 @@ Other commands: `pnpm test` (Rust tests + typecheck), `pnpm gen:types` (TypeScri
    link, or GitHub/Google if they're switched on in Supabase) ties that account, with its balance and bets, to the
    login, so it opens on any device. See [Logins](#logins).
 7. **Scroll back.** Scroll on the chart to zoom out over price history, and scroll sideways (or Shift + scroll) to pan
-   back. History comes from the database, and anything missing is fetched from Coinbase or Hyperliquid and saved.
+   back. History comes from the database, and anything missing is fetched from the market's venues and saved.
 
 Every market is options-backed. The original model-priced practice expiries are gone from the app (the server still
-settles any that were open); see [Practice markets](#practice-markets).
+settles any that were open); see [Practice markets](#practice-markets). SOL, XRP, HYPE, ZEC, VVV, LIT and PUMP were delisted; bets
+still open on them settle on Derive's published price as usual (`RETIRED` in `crates/pricing/src/markets.rs`).
 
 ---
 
@@ -130,20 +131,33 @@ The original prototype markets. The app no longer offers them, since every marke
 still accepts and settles them.
 - **Pricing:** a flat-vol lognormal model (`shared/pricing.ts`) with no fee (multiplier = 1 ÷ win chance).
 - **Settlement:** the first price at or after expiry from the asset's feed.
-- **Data (all markets):** BTC/ETH/SOL are live spot from Coinbase; the other crypto markets are Hyperliquid perp mids;
-  the S&P 500, Nasdaq 100, NVDA, gold and oil are the top-of-book mid of trade.xyz's 24/7 perps on Hyperliquid
-  (`xyz:SP500`, `xyz:XYZ100`, `xyz:NVDA`, `xyz:GOLD`, `xyz:CL`). Those track the underlying while its home market is
-  open; nights and weekends they trade on their own book, so expect drift from the last exchange print. Options-backed
-  bets settle on Derive's published settlement price either way. Any feed that fails to backfill falls back to a
-  simulated random walk.
+
+### Price feeds
+
+Every market streams from several sources at once and takes its price from the first one in its list that has ticked
+in the last 15 seconds. If the primary drops, the market moves to a backup within seconds and returns to the primary
+once it recovers (the server logs each switch, and the market's source shows in the picker). Nothing is simulated: if
+every source is down the market shows **Offline** and reconnects on its own.
+
+| Market | Primary | Backups |
+| --- | --- | --- |
+| BTC, ETH | Coinbase spot | Kraken spot, Hyperliquid perp mid, Derive index |
+| S&P 500, Nasdaq 100, NVDA, gold, oil | trade.xyz perp mid on Hyperliquid (`xyz:SP500`, `xyz:XYZ100`, `xyz:NVDA`, `xyz:GOLD`, `xyz:CL`) | Derive index (`US500`, `US100`, `NVDA`, `XAUT`, `WTI`) |
+
+The trade.xyz perps track the underlying while its home market is open; nights and weekends they trade on their own
+book, so expect drift from the last exchange print. Derive's index is the price its options settle on, polled every 2
+seconds from its perp tickers. Backups can sit a little off the primary (gold's backup is XAUT, tokenized gold), so a
+switch can show as a small step on the chart. Bets settle on Derive's published settlement price whichever feed the
+chart is on. Chart history is backfilled at boot one market at a time (all at once trips Hyperliquid's rate limit),
+from the first source with a candle API, or from the database if every venue refuses.
 
 ### Price history
 
 Every live market's candles (1 minute to 6 hours) are written to the `candles` table every 30 seconds, along with the
 history each feed backfills at boot. Scrolling the chart asks `GET /api/candles?before=…` for older pages. Where the
-database has gaps, the server fetches that window from Coinbase or Hyperliquid and stores it first. So history
+database has gaps, the server fetches that window from the market's venues and stores it first. So history
 grows on its own and survives restarts. 1-minute candles are kept 14 days and 5-minute candles 90 days; bigger
-sizes are kept forever (well under 200 MB a year across every market). Simulated markets are never stored.
+sizes are kept forever (well under 200 MB a year across every market).
 
 Code: `crates/server/src/history.rs`.
 
@@ -241,7 +255,7 @@ Rebuild the site copy whenever the frontend or the API's shapes change, since th
 | Live updates | Server-Sent Events (prices every 500 ms, curves and books every 5 s) |
 | Frontend | React 19 + Vite 8. Charts are hand-drawn on `<canvas>` and SVG, with no chart library |
 | Styling | One plain CSS file (`web/src/styles.css`) with color tokens at the top. Inter font |
-| Market data | Coinbase public REST + WebSocket (spot); Derive v3 public JSON-RPC (options, settlement prices); Hypercall public REST (research only) |
+| Market data | Coinbase and Kraken public REST + WebSocket (spot); Hyperliquid public info API + WebSocket (perps); Derive v3 public JSON-RPC (options, settlement prices); Hypercall public REST (research only) |
 | Package manager | pnpm |
 
 ---
@@ -260,7 +274,7 @@ crates/
     db.rs              Postgres pool and queries (schema in ../migrations/)
     auth.rs            Supabase Auth: who an access token belongs to
     history.rs         price history: writing candles, paging older ones, filling gaps from the venues
-    feed.rs            Coinbase and Hyperliquid feeds, simulated fallback
+    feed.rs            Price feeds (Coinbase, Kraken, Hyperliquid, Derive index) with failover
     options/           venues.rs (Derive + Hypercall), chains.rs, book.rs, hedger.rs, exec.rs, research.rs
     tests.rs           end-to-end tests on Postgres, including a bit-for-bit check against the old TypeScript curve builder
   server/migrations/   SQL migrations, applied at boot
@@ -299,7 +313,7 @@ All optional, set as environment variables.
 | `KEEPALIVE_URL` | `RENDER_EXTERNAL_URL` | URL the production server pings every 10 min to stay awake on a free host; `off` disables it |
 | `CORS_ORIGINS` | `https://alfredz.me` | Comma-separated sites whose pages may call the API from the browser; empty for same-origin only |
 | `HYPERCALL_OFF` | unset | `1` stops polling Hypercall (set on the public deploy, since its terms bar redistributing its data) |
-| `SIM_ONLY` | unset | `1` simulates every market instead of using Coinbase |
+| `FEEDS_OFF` | unset | `1` connects to no price feed (offline work); every market shows as offline |
 | `PROD` / `NODE_ENV=production` | unset | Serve the built site from `DIST_DIR` (default `dist`) |
 | `SAMPLE_MS` / `SAMPLE_KEEP_DAYS` | `600000` / `14` | Hedge-cost sampling interval and retention (~3 MB a day) |
 

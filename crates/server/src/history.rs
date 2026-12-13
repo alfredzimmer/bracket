@@ -1,11 +1,10 @@
 //! Price history in Postgres. Live candles are written every 30 seconds, so the chart keeps its history across
-//! restarts, and older pages are read from the database, filling any gap from Coinbase or Hyperliquid on the way.
-//! Simulated markets are never stored.
+//! restarts, and older pages are read from the database, filling any gap from the market's venues on the way.
 
 use std::collections::HashMap;
 use std::time::Duration;
 
-use pricing::types::{Candle, PriceSource};
+use pricing::types::Candle;
 use sqlx::PgPool;
 
 use crate::app::{App, Shared, now_ms};
@@ -72,9 +71,6 @@ async fn flush(app: &App, last: &mut HashMap<(&'static str, i64), i64>) -> DbRes
     let mut next = Vec::new();
     for m in &app.markets {
         let s = m.lock();
-        if s.source == PriceSource::Sim {
-            continue;
-        }
         for g in GRANS {
             let from = last.get(&(m.cfg.sym, g)).copied().unwrap_or(0);
             let Some(arr) = s.series.get(&g) else { continue };
@@ -135,7 +131,7 @@ pub async fn flush_all(app: &App) {
     }
 }
 
-async fn stored(pool: &PgPool, sym: &str, gran: i64, before: i64, limit: i64) -> DbResult<Vec<Candle>> {
+pub(crate) async fn stored(pool: &PgPool, sym: &str, gran: i64, before: i64, limit: i64) -> DbResult<Vec<Candle>> {
     let rows: Vec<(i64, f64, f64, f64, f64)> = sqlx::query_as(
         "SELECT t, o, h, l, c FROM candles WHERE sym = $1 AND gran = $2 AND t < $3 ORDER BY t DESC LIMIT $4",
     )
@@ -158,7 +154,7 @@ pub async fn page(app: &App, m: &Market, gran: i64, before: i64, limit: i64) -> 
     let start = before - limit * gran;
     let in_window = rows.iter().filter(|c| c.t >= start).count() as i64;
     // Markets that pause (none today, all trade 24/7) would show gaps too; 90% full counts as complete.
-    if in_window * 10 >= limit * 9 || m.source() == PriceSource::Sim {
+    if in_window * 10 >= limit * 9 {
         return Ok(rows);
     }
     match venue_candles(app, m, gran, start, before).await {

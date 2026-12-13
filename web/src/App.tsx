@@ -23,6 +23,12 @@ import { MarketInfo, OptionChain, PerpBook } from './components/Market.tsx';
 interface Toast { id: number; msg: string; kind: 'ok' | 'err' }
 
 const VENUE_NAME: Record<string, string> = { derive: 'Derive', hypercall: 'Hypercall' };
+const SOURCE_TITLE: Record<string, string> = {
+  coinbase: 'Spot from Coinbase',
+  kraken: 'Spot from Kraken (backup feed)',
+  hyperliquid: 'Mid of the 24/7 perp on Hyperliquid',
+  derive: "Derive's index price, the one its options settle on (backup feed)",
+};
 const H = 3_600_000;
 
 export function App() {
@@ -253,7 +259,7 @@ function Terminal({ b, account }: { b: BracketState; account: Account }) {
           </div>
           <div className="stat"><span className="k" title="One standard deviation move by settlement">1σ move</span><span className="v num">±{fmtPx(asset.price * sig, asset.dec)}</span></div>
           <div className="stat"><span className="k" title="House pool that pays winning bets. Utilization is open payouts over pool size.">Pool</span><span className="v num">{pool ? `${compactUsd(pool.balance)} · ${(util * 100).toFixed(1)}%` : '—'}</span></div>
-          <div className={`stat live${asset.live ? '' : ' off'}`} title={asset.source === 'coinbase' ? 'Spot from Coinbase' : asset.source === 'hyperliquid' ? 'Mid of the 24/7 trade.xyz perp on Hyperliquid' : 'Simulated market'}>{asset.live ? (asset.source === 'sim' ? 'Sim' : 'Live') : 'Offline'}</div>
+          <div className={`stat live${asset.live ? '' : ' off'}`} title={asset.live ? SOURCE_TITLE[asset.source] : 'Every price source for this market is down; it reconnects on its own'}>{asset.live ? 'Live' : 'Offline'}</div>
         </div>
         <div className="exp">
           {optList.length > 0 && (

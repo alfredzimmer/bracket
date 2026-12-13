@@ -2,8 +2,8 @@
 //! and volume. Read from Hyperliquid's public info API on request and cached for a couple of seconds, so many
 //! viewers cost Hyperliquid one request pair per asset, not one per viewer.
 //!
-//! BTC, ETH and SOL use Hyperliquid's own perps; gold, NVDA, oil and EUR use the trade.xyz perps their prices come
-//! from (`xyz:GOLD`, …).
+//! BTC and ETH use Hyperliquid's own perps; the S&P 500, Nasdaq 100, NVDA, gold and oil use the trade.xyz perps their
+//! prices come from (`xyz:GOLD`, …).
 
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
@@ -23,10 +23,7 @@ static CACHE: LazyLock<Mutex<HashMap<&'static str, (i64, Value)>>> = LazyLock::n
 
 /// The Hyperliquid coin for an asset: its own perp for crypto, the trade.xyz perp otherwise.
 fn coin(a: &AssetConfig) -> &'static str {
-    match (a.source, a.product) {
-        (PriceSource::Hyperliquid, Some(p)) => p,
-        _ => a.sym,
-    }
+    a.product(PriceSource::Hyperliquid).unwrap_or(a.sym)
 }
 
 fn num(v: &Value) -> f64 {
@@ -34,7 +31,8 @@ fn num(v: &Value) -> f64 {
 }
 
 async fn info(app: &App, body: Value) -> Result<Value, String> {
-    let res = app.http.post(HL_INFO).json(&body).timeout(Duration::from_secs(6)).send().await.map_err(|e| e.to_string())?;
+    let res =
+        app.http.post(HL_INFO).json(&body).timeout(Duration::from_secs(6)).send().await.map_err(|e| e.to_string())?;
     if !res.status().is_success() {
         return Err(format!("HTTP {}", res.status()));
     }
@@ -44,7 +42,12 @@ async fn info(app: &App, body: Value) -> Result<Value, String> {
 fn side(levels: &Value) -> Vec<Value> {
     levels
         .as_array()
-        .map(|a| a.iter().take(LEVELS).map(|l| json!({ "px": num(&l["px"]), "sz": num(&l["sz"]), "n": l["n"].as_i64().unwrap_or(0) })).collect())
+        .map(|a| {
+            a.iter()
+                .take(LEVELS)
+                .map(|l| json!({ "px": num(&l["px"]), "sz": num(&l["sz"]), "n": l["n"].as_i64().unwrap_or(0) }))
+                .collect()
+        })
         .unwrap_or_default()
 }
 

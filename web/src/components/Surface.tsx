@@ -15,7 +15,7 @@ import { TopNav } from './Nav.tsx';
 const DAY = 86_400_000;
 const YEAR = 365 * DAY;
 const COLS = 220;
-const SYMS = ['BTC', 'ETH', 'SOL'];
+const SYMS = ['BTC', 'ETH'];
 type Scale = 'true' | 'shape';
 
 interface Slice { expiry: number; days: number; fwd: number; f: number[] }

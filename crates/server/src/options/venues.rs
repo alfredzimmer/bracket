@@ -74,7 +74,7 @@ fn num(v: &Value) -> f64 {
 
 const DERIVE: &str = "https://api.derive.xyz/v3";
 
-async fn derive(app: &App, method: &str, params: Value) -> Result<Value> {
+pub(crate) async fn derive(app: &App, method: &str, params: Value) -> Result<Value> {
     let res = app.http.post(format!("{DERIVE}/{method}")).json(&params).send().await?;
     if !res.status().is_success() {
         return Err(format!("{DERIVE}/{method}: HTTP {}", res.status()).into());

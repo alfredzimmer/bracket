@@ -133,7 +133,6 @@ async fn main() {
         }
     };
 
-    println!("[boot] loading price history…");
     feed::start_feeds(&app).await;
     history::start_history(&app);
     if !app.cfg.opt_off {
@@ -158,6 +157,5 @@ async fn main() {
     if let Err(e) = serve.await {
         eprintln!("[boot] server error: {e}");
     }
-    feed::save_sim_state(&app).await;
     history::flush_all(&app).await;
 }

@@ -33,8 +33,8 @@ pub struct Config {
     /// Serve the built site from `dist_dir` (production).
     pub prod: bool,
     pub dist_dir: String,
-    /// Skip Coinbase and Hyperliquid and simulate every asset (useful offline).
-    pub sim_only: bool,
+    /// Don't connect to any price feed (offline work); every market shows as offline.
+    pub feeds_off: bool,
     /// Demo USDC each new account starts with.
     pub start_balance: f64,
     /// House pool seeded on first run.
@@ -109,7 +109,7 @@ impl Config {
             prod: env::var("NODE_ENV").is_ok_and(|v| v == "production") || flag("PROD"),
             dist_dir: env::var("DIST_DIR").unwrap_or_else(|_| "dist".into()),
             bots: int("BOTS", 0).clamp(0, 1000) as usize,
-            sim_only: flag("SIM_ONLY"),
+            feeds_off: flag("FEEDS_OFF"),
             start_balance: num("START_BALANCE", 10_000.0),
             pool_start: num("POOL_START", 2_000_000.0),
             max_payout_fraction: num("MAX_PAYOUT_FRACTION", 0.005),
@@ -150,7 +150,7 @@ impl Config {
             supabase_url: None,
             supabase_anon_key: None,
             admin_emails: vec!["admin@example.com".into()],
-            sim_only: true,
+            feeds_off: true,
             opt_off: true,
             hypercall_off: true,
             ..Self::from_env()

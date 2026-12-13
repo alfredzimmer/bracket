@@ -92,8 +92,8 @@ export interface AssetConfig {
   name: string;
   dec: number;
   vol: number;
-  source: PriceSource;
-  product: string | null;
+  /** Price sources, best first. */
+  feeds: { source: PriceSource; product: string }[];
   seed: number;
   opt: Venue | null;
 }

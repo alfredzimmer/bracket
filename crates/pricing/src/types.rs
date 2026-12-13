@@ -75,8 +75,10 @@ impl Venue {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub enum PriceSource {
     Coinbase,
+    Kraken,
     Hyperliquid,
-    Sim,
+    /// Derive's index price (the one its options settle on).
+    Derive,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

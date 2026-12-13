@@ -5,7 +5,7 @@ export type BetStatus = 'open' | 'won' | 'lost' | 'partial' | 'closed' | 'void';
 /** 'model': priced by the flat-vol lognormal model (practice expiries). 'opt': priced off a venue's option marks. */
 export type BetKind = 'model' | 'opt';
 export type Venue = 'derive' | 'hypercall';
-export type PriceSource = 'coinbase' | 'hyperliquid' | 'sim';
+export type PriceSource = 'coinbase' | 'kraken' | 'hyperliquid' | 'derive';
 
 export interface Bet {
   id: number;

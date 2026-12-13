@@ -3,7 +3,7 @@ import type { AssetInfo } from '../types.ts';
 import { fmtPx, signedPct } from '../format.ts';
 
 const FAV_KEY = 'bracket.favs';
-const DEFAULT_FAVS = ['BTC', 'ETH', 'SOL'];
+const DEFAULT_FAVS = ['BTC', 'ETH', 'US500'];
 
 /** Starred markets, kept in this browser. */
 export function useFavorites(): [string[], (sym: string) => void] {
@@ -24,7 +24,7 @@ const CATS: { key: Cat; label: string }[] = [
   { key: 'favs', label: 'Favorites' },
 ];
 
-const SOURCE: Record<string, string> = { coinbase: 'Coinbase', hyperliquid: 'Hyperliquid', sim: 'Simulated' };
+const SOURCE: Record<string, string> = { coinbase: 'Coinbase', kraken: 'Kraken', hyperliquid: 'Hyperliquid', derive: 'Derive index' };
 
 /** The market selector: the current symbol, and a searchable dropdown of every market (like a perp exchange's). */
 export function MarketPicker({ assets, sym, onPick, favs, onFav }: {

@@ -4,59 +4,94 @@ use serde::Serialize;
 
 use crate::types::{ExpirySeries, PriceSource, Venue};
 
+/// One live price source for a market: the venue and its name for the market there (a Coinbase or Kraken product,
+/// a Hyperliquid coin such as `xyz:NVDA`, or a Derive currency).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct Feed {
+    pub source: PriceSource,
+    pub product: &'static str,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct AssetConfig {
     pub sym: &'static str,
     pub name: &'static str,
     /// Decimal places shown for prices.
     pub dec: u32,
-    /// Annualized volatility used to price practice ranges (and to drive simulated feeds).
+    /// Annualized volatility, a rough guide used by the model pricer.
     pub vol: f64,
-    pub source: PriceSource,
-    /// Coinbase product id (source Coinbase) or Hyperliquid coin, e.g. `xyz:NVDA` (source Hyperliquid).
-    pub product: Option<&'static str>,
-    /// Starting price for simulated assets (or fallback if the live feed fails).
+    /// Price sources, best first. Every one is streamed at once; the market takes its price from the first that is
+    /// still ticking, so a dropped feed fails over within seconds and fails back when it recovers.
+    pub feeds: &'static [Feed],
+    /// A typical price, used by tests.
     pub seed: f64,
-    /// Venue whose listed options back this asset's options-backed expiries.
+    /// Venue whose listed options back this asset's expiries.
     pub opt: Option<Venue>,
 }
 
-#[allow(clippy::too_many_arguments)]
+const fn feed(source: PriceSource, product: &'static str) -> Feed {
+    Feed { source, product }
+}
+
 const fn asset(
     sym: &'static str,
     name: &'static str,
     dec: u32,
     vol: f64,
-    source: PriceSource,
-    product: &'static str,
-    opt: Option<Venue>,
+    feeds: &'static [Feed],
     seed: f64,
 ) -> AssetConfig {
-    AssetConfig { sym, name, dec, vol, source, product: Some(product), seed, opt }
+    AssetConfig { sym, name, dec, vol, feeds, seed, opt: Some(Venue::Derive) }
 }
 
-const DERIVE: Option<Venue> = Some(Venue::Derive);
+use PriceSource::{Coinbase, Derive, Hyperliquid, Kraken};
 
-/// Every market. Those with `opt` have options-backed expiries priced off that venue's listed options; all of them
-/// also have practice expiries. Spot comes from Coinbase or Hyperliquid (main perps, or trade.xyz's 24/7 HIP-3 perps
-/// for stocks, indices and commodities, which track the underlying while its home market is open and trade on their
-/// own book when it's closed).
+/// Every market: the ones Derive lists options for, which price and settle every bet. Crypto streams from Coinbase,
+/// with Kraken and Hyperliquid's perps as backups. Stocks, indices and commodities stream from trade.xyz's 24/7 perps
+/// on Hyperliquid (HIP-3 dex `xyz`), which track the underlying while its home market is open and trade on their own
+/// book when it's closed. Every market's last resort is Derive's own index price, the one its options settle on.
 pub const ASSETS: &[AssetConfig] = &[
-    asset("BTC", "Bitcoin", 0, 0.5, PriceSource::Coinbase, "BTC-USD", DERIVE, 76000.0),
-    asset("ETH", "Ethereum", 1, 0.65, PriceSource::Coinbase, "ETH-USD", DERIVE, 3400.0),
-    asset("SOL", "Solana", 2, 0.85, PriceSource::Coinbase, "SOL-USD", DERIVE, 170.0),
-    asset("XRP", "XRP", 4, 0.8, PriceSource::Hyperliquid, "XRP", DERIVE, 0.78),
-    asset("HYPE", "Hyperliquid", 2, 0.9, PriceSource::Hyperliquid, "HYPE", DERIVE, 59.0),
-    asset("ZEC", "Zcash", 1, 1.0, PriceSource::Hyperliquid, "ZEC", DERIVE, 720.0),
-    asset("VVV", "Venice", 2, 1.1, PriceSource::Hyperliquid, "VVV", DERIVE, 22.0),
-    asset("LIT", "Lighter", 3, 1.1, PriceSource::Hyperliquid, "LIT", DERIVE, 1.9),
-    asset("PUMP", "Pump.fun", 6, 1.3, PriceSource::Hyperliquid, "PUMP", DERIVE, 0.0024),
-    asset("US500", "S&P 500", 1, 0.17, PriceSource::Hyperliquid, "xyz:SP500", DERIVE, 7100.0),
-    asset("US100", "Nasdaq 100", 0, 0.21, PriceSource::Hyperliquid, "xyz:XYZ100", DERIVE, 26400.0),
-    asset("NVDA", "NVIDIA", 2, 0.5, PriceSource::Hyperliquid, "xyz:NVDA", DERIVE, 153.0),
-    asset("XAU", "Gold", 1, 0.16, PriceSource::Hyperliquid, "xyz:GOLD", DERIVE, 3560.0),
-    asset("WTI", "Crude oil", 2, 0.35, PriceSource::Hyperliquid, "xyz:CL", DERIVE, 81.5),
+    asset(
+        "BTC",
+        "Bitcoin",
+        0,
+        0.5,
+        &[feed(Coinbase, "BTC-USD"), feed(Kraken, "BTC/USD"), feed(Hyperliquid, "BTC"), feed(Derive, "BTC")],
+        76000.0,
+    ),
+    asset(
+        "ETH",
+        "Ethereum",
+        1,
+        0.65,
+        &[feed(Coinbase, "ETH-USD"), feed(Kraken, "ETH/USD"), feed(Hyperliquid, "ETH"), feed(Derive, "ETH")],
+        3400.0,
+    ),
+    asset("US500", "S&P 500", 1, 0.17, &[feed(Hyperliquid, "xyz:SP500"), feed(Derive, "US500")], 7100.0),
+    asset("US100", "Nasdaq 100", 0, 0.21, &[feed(Hyperliquid, "xyz:XYZ100"), feed(Derive, "US100")], 26400.0),
+    asset("NVDA", "NVIDIA", 2, 0.5, &[feed(Hyperliquid, "xyz:NVDA"), feed(Derive, "NVDA")], 153.0),
+    asset("XAU", "Gold", 1, 0.16, &[feed(Hyperliquid, "xyz:GOLD"), feed(Derive, "XAUT")], 3560.0),
+    asset("WTI", "Crude oil", 2, 0.35, &[feed(Hyperliquid, "xyz:CL"), feed(Derive, "WTI")], 81.5),
 ];
+
+/// Markets that have been delisted. Bets still open on them settle on Derive's published settlement price as usual;
+/// nothing new can be placed.
+pub const RETIRED: &[&str] = &["SOL", "XRP", "HYPE", "ZEC", "VVV", "LIT", "PUMP"];
+
+impl AssetConfig {
+    /// This market's name on `source`, if it streams from there.
+    pub fn product(&self, source: PriceSource) -> Option<&'static str> {
+        self.feeds.iter().find(|f| f.source == source).map(|f| f.product)
+    }
+}
+
+/// The options venue backing a market's bets, including delisted markets whose bets are still settling.
+pub fn opt_venue(sym: &str) -> Option<Venue> {
+    match asset_by_sym(sym) {
+        Some(a) => a.opt,
+        None => RETIRED.contains(&sym).then_some(Venue::Derive),
+    }
+}
 
 /// The options venue's name for a market, where it differs from ours (Derive lists gold as XAUT, tokenized gold).
 pub fn venue_currency(sym: &str) -> &str {
