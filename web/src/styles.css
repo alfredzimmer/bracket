@@ -261,10 +261,10 @@ tr.you td { background: color-mix(in srgb, var(--accent) 7%, transparent); }
 .pf-dot-u, .pf-dot-h { stroke: var(--card); stroke-width: 2; }
 .pf-dot-u { fill: var(--muted); }
 .pf-dot-h { fill: var(--accent); }
-.pf-tip { position: absolute; pointer-events: none; width: 178px; padding: 7px 9px; display: flex; flex-direction: column; gap: 3px; font-size: 11.5px;
+.pf-tip { position: absolute; pointer-events: none; min-width: 190px; white-space: nowrap; padding: 7px 9px; display: flex; flex-direction: column; gap: 3px; font-size: 11.5px;
   background: var(--card); border: 1px solid var(--line-strong); border-radius: 4px; box-shadow: 0 4px 14px rgba(22, 25, 29, .1); }
 .pf-tip div { display: flex; align-items: center; gap: 4px; }
-.pf-tip b { margin-left: auto; font-weight: 600; }
+.pf-tip b { margin-left: auto; padding-left: 12px; font-weight: 600; }
 .sw.pf-u { background: none; border-top: 2px dashed var(--muted); height: 0; border-radius: 0; vertical-align: 3px; width: 12px; }
 .sw.pf-h { background: var(--accent); height: 3px; border-radius: 2px; vertical-align: 2px; width: 12px; }
 .sw.pf-l { background: none; border-top: 1px dashed var(--down); height: 0; border-radius: 0; vertical-align: 3px; width: 12px; }

@@ -117,7 +117,7 @@ function Profile({ s, now }: { s: DeskSeries; now: number }) {
           </svg>
         )}
         {h != null && (
-          <div className="pf-tip" style={{ left: Math.min(x(xs[h]) + 12, W - 200), top: T }}>
+          <div className="pf-tip" style={x(xs[h]) > L + pw / 2 ? { right: W - x(xs[h]) + 12, top: T } : { left: x(xs[h]) + 12, top: T }}>
             <div className="muted">Settles at <b className="num">{fmtPx(xs[h], pxDec(xs[h]))}</b></div>
             <div><i className="sw pf-h" />With hedge <b className={`num ${hedged[h] >= 0 ? 'up' : 'down'}`}>{money(hedged[h])}</b></div>
             <div><i className="sw pf-u" />Bets only <b className={`num ${unhedged[h] >= 0 ? 'up' : 'down'}`}>{money(unhedged[h])}</b></div>
