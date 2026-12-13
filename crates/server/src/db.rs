@@ -296,6 +296,9 @@ pub struct NewBet<'a> {
     pub created_at: i64,
     pub expires_at: i64,
     pub kind: BetKind,
+    /// Ramp widths below lo and above hi for soft-edged bets (0 = hard edge).
+    pub wl: f64,
+    pub wh: f64,
     pub h: Option<[f64; 4]>,
 }
 
@@ -303,7 +306,7 @@ pub async fn insert_bet(c: &mut PgConnection, b: &NewBet<'_>) -> DbResult<BetRow
     let h = b.h.map(|h| h.map(Some)).unwrap_or([None; 4]);
     sqlx::query_as(
         "INSERT INTO bets (user_id, sym, series, side, lo, hi, stake, mult, payout, prob, spot, created_at, expires_at, kind, wl, wh, h1, h2, h3, h4)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, 0, 0, $15, $16, $17, $18)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
          RETURNING *",
     )
     .bind(b.user_id)
@@ -320,6 +323,8 @@ pub async fn insert_bet(c: &mut PgConnection, b: &NewBet<'_>) -> DbResult<BetRow
     .bind(b.created_at)
     .bind(b.expires_at)
     .bind(kind_str(b.kind))
+    .bind(b.wl)
+    .bind(b.wh)
     .bind(h[0])
     .bind(h[1])
     .bind(h[2])

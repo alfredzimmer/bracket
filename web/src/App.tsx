@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { SERIES, nextExpiry } from './pricing.ts';
-import { densityFn, inRangeOfStrikes, probBelowFn, rangeFair, rangeQuote } from './pricing.ts';
+import { densityFn, optQuote, probBelowFn, rangeShape, snapToStrikes } from './pricing.ts';
 import { ladderStep, quote, sigma } from './pricing.ts';
 import type { Account, OptSeriesInfo, Side } from './types.ts';
 import { api } from './api.ts';
@@ -13,7 +13,7 @@ import { TopNav, type View, Wordmark, viewFromHash } from './components/Nav.tsx'
 import { Surface } from './components/Surface.tsx';
 import { Leaderboard } from './components/Leaderboard.tsx';
 import { MarketPicker, useFavorites } from './components/MarketPicker.tsx';
-import { Ladder, modelRows, rangeRows } from './components/Ladder.tsx';
+import { Ladder, modelRows, strikeRows } from './components/Ladder.tsx';
 import { Positions, seriesLabel } from './components/Positions.tsx';
 import { Ticket, type TicketQuote } from './components/Ticket.tsx';
 import { compactUsd, decimalsFor, dur, fmtPx, fmtWhen, pct, signedPct, usd } from './format.ts';
@@ -102,7 +102,9 @@ function takePending(): PendingRange | null {
 
 function Terminal({ b, account }: { b: BracketState; account: Account }) {
   const [pending] = useState(takePending);
-  const pendingUsed = useRef(false);
+  // A handed-over range holds until the market or date changes. Applying it is idempotent, so StrictMode's re-run
+  // of effects on mount (which still sees range = null) applies it again instead of falling through to the default.
+  const pendingLive = useRef(true);
   const [sym, setSym] = useState(pending?.sym ?? 'BTC');
   const [seriesKey, setSeriesKey] = useState(() => pending?.series ?? defaultSeries(b.opt, 'BTC', b.now));
   const [side, setSide] = useState<Side>('in');
@@ -146,18 +148,27 @@ function Terminal({ b, account }: { b: BracketState; account: Account }) {
     setTimeout(() => setToasts(t => t.filter(x => x.id !== id)), 4500);
   }, []);
 
-  /** Options-backed ranges can be anything the listed strikes can cover. */
+  /** Options-backed ranges have their edges on listed strikes, with a strike beyond each for the partial-payout ramp. */
+  const strikesKey = curve?.strikes.join(',');
   const snap = useCallback((l: number, h: number) => {
-    if (!curve) return { lo: l, hi: h };
-    const min = curve.strikes[1], max = curve.strikes[curve.strikes.length - 2];
-    const lo = Math.min(Math.max(l, min), max - tick);
-    const hi = Math.max(Math.min(h, max), lo + tick);
-    return { lo: Number(lo.toFixed(rdec)), hi: Number(hi.toFixed(rdec)) };
-  }, [curve, tick, rdec]);
+    if (!curve || curve.strikes.length < 4) return { lo: l, hi: h };
+    return snapToStrikes(curve.strikes, l, h);
+    // Re-snap only when the listed strikes change, not on every curve refresh.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [strikesKey]);
   const setSnapped = (l: number, h: number) => setRange(snap(l, h));
 
   // Start each market with a range around the price: three ladder rows, price in the middle one.
-  useEffect(() => { setRange(null); setView(LIVE_VIEW); }, [sym, seriesKey]);
+  // Only on a real change: StrictMode re-runs effects on mount, which would wipe a range handed over by the Surface.
+  const lastMarket = useRef(`${sym}|${seriesKey}`);
+  useEffect(() => {
+    const k = `${sym}|${seriesKey}`;
+    if (k === lastMarket.current) return;
+    lastMarket.current = k;
+    pendingLive.current = false;
+    setRange(null);
+    setView(LIVE_VIEW);
+  }, [sym, seriesKey]);
 
   // A login redirect that failed (expired link, cancelled at the provider) says why once.
   useEffect(() => {
@@ -165,8 +176,7 @@ function Terminal({ b, account }: { b: BracketState; account: Account }) {
   }, [toast]);
   useEffect(() => {
     if (range || !(center > 0)) return;
-    if (pending && !pendingUsed.current && pending.sym === sym && pending.series === seriesKey) {
-      pendingUsed.current = true;
+    if (pending && pendingLive.current && pending.sym === sym && pending.series === seriesKey) {
       setRange(snap(pending.lo, pending.hi));
       return;
     }
@@ -196,7 +206,10 @@ function Terminal({ b, account }: { b: BracketState; account: Account }) {
   const price = (sd: Side, l: number, h: number, stake: number): TicketQuote => {
     if (optS) {
       if (!optS.open) return { ok: false, prob: 0, reason: msLeft <= 30 * 60_000 ? 'Betting on this expiry has closed for its 30-minute settlement window.' : 'Option quotes are stale. Betting resumes when they update.' };
-      return rangeQuote({ curve: optS.curve, book: optS.book, side: sd, lo: l, hi: h, stake });
+      const q = optQuote({ curve: optS.curve, book: optS.book, side: sd, lo: l, hi: h, stake });
+      if (!q.ok) return q;
+      const { wl, wh } = q.shape;
+      return { ok: true, prob: q.mid, mult: q.mult, skew: q.skew, price: q.prob, ramps: { wl, wh }, hedge: [l - wl, l, h, h + wh] };
     }
     return quote({ side: sd, spot: asset.price, vol: asset.vol, msLeft, lo: l, hi: h });
   };
@@ -208,9 +221,8 @@ function Terminal({ b, account }: { b: BracketState; account: Account }) {
   const util = pool && pool.balance > 0 ? pool.liability / pool.balance : 0;
   const sig = sigma(vol, msLeft);
   const venue = optS ? VENUE_NAME[optS.venue] : '';
-  const rows = curve
-    ? rangeRows(curve.fwd, step, rdec, (l, h) => (inRangeOfStrikes(curve, l, h) ? rangeFair(curve, 'in', l, h) : null))
-    : modelRows(asset.price, asset.vol, msLeft, step, rdec);
+  const rows = curve ? strikeRows(curve) : modelRows(asset.price, asset.vol, msLeft, step, rdec);
+  const shape = curve && range ? rangeShape(curve.strikes, lo, hi) : null;
 
   const columnSwitch = (
     <div className="seg mini" role="radiogroup" aria-label="Middle column">
@@ -297,6 +309,7 @@ function Terminal({ b, account }: { b: BracketState; account: Account }) {
               onRange={setSnapped}
               densityAt={curve ? densityFn(curve) : undefined}
               probBelowAt={curve ? probBelowFn(curve) : undefined}
+              ramps={shape ? { wl: shape.wl, wh: shape.wh } : undefined}
             />
           )}
           <div className="hint">Drag up or down on the chart to draw a range. Drag its edges to adjust. Scroll to zoom out over price history, and scroll sideways (or Shift + scroll) to pan.</div>
@@ -310,9 +323,9 @@ function Terminal({ b, account }: { b: BracketState; account: Account }) {
         ) : range && (
           <Ladder
             head={columnSwitch}
-            rows={rows} note={`${fmtPx(step, rdec)} per row`} spot={center} rdec={rdec}
+            rows={rows} note={curve ? `${venue} strikes` : `${fmtPx(step, rdec)} per row`} spot={center} rdec={rdec}
             lo={lo} hi={hi}
-            chanceTitle={curve ? `Chance of settling in the row, implied by ${venue}'s options` : 'Model chance of settling in the row'}
+            chanceTitle={curve ? `What the row's payout is worth at ${venue}'s mid prices, per $1 (about the chance it pays)` : 'Model chance of settling in the row'}
             onPick={(l, h, extend) => setSnapped(extend ? Math.min(lo, l) : l, extend ? Math.max(hi, h) : h)}
           />
         )}
@@ -322,7 +335,7 @@ function Terminal({ b, account }: { b: BracketState; account: Account }) {
             asset={asset} seriesKey={seriesKey} seriesLabel={optS ? seriesLabel(seriesKey) : practice?.label ?? ''}
             price={price} opt={curve ? { venue } : undefined}
             now={now} expiresAt={expiresAt} side={side} onSide={setSide}
-            lo={lo} hi={hi} onRange={setSnapped} step={step} tick={tick} rdec={rdec}
+            lo={lo} hi={hi} onRange={setSnapped} step={step} tick={tick} rdec={rdec} strikes={curve?.strikes}
             balance={account.balance} onPlaced={onAccount}
           />
         )}

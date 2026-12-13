@@ -364,6 +364,24 @@ async fn options_backed_bet_hedge_and_settle() {
     let b = place(&app, &u.id, "BTC", &key, Side::In, 74_000.0, 78_000.0, 2_000.0).await;
     assert_eq!(b.kind, pricing::types::BetKind::Opt);
     assert!(b.mult > 1.0 && b.mult < 5.0, "{b:?}");
+    // Soft edges: the bet ramps over one strike beyond each edge, and it pays at its condor's hedge price, so the
+    // multiplier is never above 1 ÷ what covering it costs.
+    assert_eq!((b.wl, b.wh), (1000.0, 1000.0));
+    let curve = &series[0].curve;
+    let shape = pricing::options::range_shape(&curve.strikes, 74_000.0, 78_000.0).unwrap();
+    let hp = pricing::options::hedge_price(curve, &shape, Side::In).unwrap();
+    assert!(b.mult <= 1.0 / hp + 1e-9, "mult {} vs hedge price {hp}", b.mult);
+    // Off-strike edges are refused.
+    let off = PlaceInput {
+        sym: "BTC".into(),
+        series: key.clone(),
+        side: Side::In,
+        lo: 74_500.0,
+        hi: 78_000.0,
+        stake: 10.0,
+        min_mult: None,
+    };
+    assert!(engine::place_bet(&app, &u.id, &off).await.is_err());
 
     // The book now has risk past the (tiny) limit, so the shadow hedger buys toward the condor.
     let d = crate::options::book::book_for(

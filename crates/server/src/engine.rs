@@ -7,8 +7,7 @@ use base64::Engine as _;
 use pricing::markets::{asset_by_sym, is_series, next_expiry, opt_venue};
 use pricing::model::{QuoteInput, is_win, mark_value, quote, sigma, win_prob};
 use pricing::options::{
-    opt_mark_value, parse_opt_series, range_fair, range_mark_value, range_quote, range_shape, range_value,
-    side_fraction,
+    opt_mark_value, opt_quote, parse_opt_series, range_fair, range_mark_value, range_shape, range_value, side_fraction,
 };
 use pricing::types::{Account, Bet, BetKind, BetStatus, LeaderRow, PoolInfo, Side, Venue};
 use rand::RngCore;
@@ -267,8 +266,9 @@ async fn place_opt_bet(app: &App, user_id: &str, inp: &PlaceInput, expiry: i64) 
     let s = live_opt_series(app, &inp.sym, expiry, now)?;
     let book =
         book_for(&mut *app.db.conn().await?, app.cfg.risk_limit, s.venue, &s.sym, s.expiry, &s.curve).await?.book;
-    let qt =
-        range_quote(&s.curve, Some(&book), inp.side, inp.lo, inp.hi, inp.stake).map_err(|r| http(400, r.reason))?;
+    // Soft edges on listed strikes: the bet pays exactly what its condor pays, and the user is charged what that
+    // condor costs to put on (ask/bid plus fees), so hedging a bet never costs the house.
+    let qt = opt_quote(&s.curve, Some(&book), inp.side, inp.lo, inp.hi, inp.stake).map_err(|r| http(400, r.reason))?;
     if let Some(m) = inp.min_mult.filter(|m| *m != 0.0)
         && qt.mult < m
     {
@@ -289,12 +289,14 @@ async fn place_opt_bet(app: &App, user_id: &str, inp: &PlaceInput, expiry: i64) 
             stake,
             mult: qt.mult,
             payout: (stake as f64 * qt.mult).floor() as i64,
-            prob: qt.prob,
+            prob: qt.mid,
             spot: s.curve.fwd,
             created_at: now,
             expires_at: s.expiry,
             kind: BetKind::Opt,
-            h: qt.hedge,
+            wl: qt.shape.wl,
+            wh: qt.shape.wh,
+            h: None,
         },
     )
     .await
@@ -349,6 +351,8 @@ pub async fn place_bet(app: &App, user_id: &str, inp: &PlaceInput) -> ApiResult<
             created_at: now,
             expires_at,
             kind: BetKind::Model,
+            wl: 0.0,
+            wh: 0.0,
             h: None,
         },
     )

@@ -1,7 +1,7 @@
 // Pricing for the browser, from the same Rust code the server runs (crates/pricing, compiled to WebAssembly by
 // `pnpm build:wasm`). The function shapes match what the components used before, so call sites read the same.
 import init, * as W from './wasm/pricing_wasm.js';
-import type { ExpirySeries, ModelQuote, OptBook, OptCurve, PriceSource, RangeQuote, RangeShape, Rejected, Side, Venue } from './types.ts';
+import type { ExpirySeries, ModelQuote, OptBook, OptCurve, OptQuote, PriceSource, RangeQuote, RangeShape, Rejected, Side, Venue } from './types.ts';
 
 // Loads the module (a no-op if something, like a test, already initialized it).
 await init();
@@ -27,6 +27,26 @@ export interface RangeQuoteInput { curve: OptCurve; book?: OptBook; side: Side; 
 /** Multiplier = 1 ÷ fair value × inventory skew (no fee). */
 export const rangeQuote = ({ curve, book, side, lo, hi, stake }: RangeQuoteInput): Quoted<RangeQuote> =>
   wc(curve).rangeQuote(book ?? null, side, lo, hi, stake);
+
+/**
+ * Soft-edged range on listed strikes, priced at what hedging it costs: its condor at the ask (the bid for "out") plus
+ * fees, × inventory skew. `mid` is the same payoff at mid prices.
+ */
+export const optQuote = ({ curve, book, side, lo, hi, stake }: RangeQuoteInput): Quoted<OptQuote> =>
+  wc(curve).optQuote(book ?? null, side, lo, hi, stake);
+
+/** Snaps [l, h] to listed strikes that leave a strike beyond each edge (for its ramp). */
+export function snapToStrikes(strikes: number[], l: number, h: number): { lo: number; hi: number } {
+  const near = (v: number, from: number, to: number) => {
+    let b = from;
+    for (let i = from; i <= to; i++) if (Math.abs(strikes[i] - v) < Math.abs(strikes[b] - v)) b = i;
+    return b;
+  };
+  const n = strikes.length;
+  const i = near(l, 1, n - 3);
+  const j = near(h, i + 1, n - 2);
+  return { lo: strikes[i], hi: strikes[j] };
+}
 
 /** Market fair value of $1 paid if the price settles inside [lo, hi] (or outside). */
 export const rangeFair = (c: OptCurve, side: Side, lo: number, hi: number): number => wc(c).rangeFair(side, lo, hi);

@@ -85,6 +85,14 @@ impl Curve {
         Ok(to_js(&tagged(&o::range_quote(&self.c, book.as_ref(), side(side_)?, lo, hi, stake))))
     }
 
+    /// Soft-edged range on listed strikes, priced at what hedging it costs (ask/bid plus fees) × inventory skew.
+    #[wasm_bindgen(js_name = optQuote)]
+    pub fn opt_quote(&self, book: JsValue, side_: &str, lo: f64, hi: f64, stake: f64) -> Result<JsValue, JsError> {
+        let book: Option<OptBook> =
+            if book.is_null() || book.is_undefined() { None } else { Some(serde_wasm_bindgen::from_value(book)?) };
+        Ok(to_js(&tagged(&o::opt_quote(&self.c, book.as_ref(), side(side_)?, lo, hi, stake))))
+    }
+
     #[wasm_bindgen(js_name = inRangeOfStrikes)]
     pub fn in_range_of_strikes(&self, lo: f64, hi: f64) -> bool {
         o::in_range_of_strikes(&self.c, lo, hi)

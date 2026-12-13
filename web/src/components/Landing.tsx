@@ -215,7 +215,7 @@ function HowItWorks() {
             <text x="47" y="48" className="lx-d-t">$100</text><text x="141" y="11" className="lx-d-t">$275</text>
           </svg>
           <b>Settle and get paid</b>
-          <span>If the settlement price lands in your range, you get stake × multiplier. Close early any time at fair value.</span>
+          <span>If the settlement price lands in your range, you get stake × multiplier, and part of it just past either edge. Close early any time.</span>
         </li>
       </ol>
     </section>
@@ -250,7 +250,7 @@ export function Landing({ b }: { b: BracketState }) {
           <div className={`lx-fade${stage >= 2 ? ' in' : ''}`}>
             <p className="lx-lede">
               Draw a price range on {markets ? `any of ${markets} markets` : 'crypto, stocks and commodities'}, from Bitcoin to the
-              S&P 500. The odds come straight from the options market, with no fee on top.
+              S&P 500. The odds come straight from the options market, priced at what it costs to cover your bet there.
             </p>
             <div className="lx-ctas">
               <a className="lx-btn primary" href="#trade">Start trading</a>

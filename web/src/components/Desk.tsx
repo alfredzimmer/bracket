@@ -180,7 +180,7 @@ function FullHedgePanel({ s }: { s: DeskSeries }) {
           </tbody>
         </table></div>
         {f.skipped.length > 0 && <p className="fh-skip muted">Skipped: {f.skipped.join('; ')}</p>}
-        <p className="fh-skip muted">Listed strikes rarely match a bet's edges, so each bet is covered by the condor on the strikes around it, which pays at least as much as the bet everywhere. Buying that extra coverage costs more than the stake, so a full hedge shows a loss at prices where no bet wins (the flat ends of the purple line).</p>
+        <p className="fh-skip muted">Soft-edged bets are covered by their own condor exactly. Older hard-edged bets are covered by the condor on the strikes around them, which pays at least as much as the bet everywhere; that extra coverage costs more than those stakes, so a full hedge shows a loss at prices where no bet wins.</p>
       </details>
     </div>
   );

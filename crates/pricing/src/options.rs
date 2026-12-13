@@ -55,6 +55,20 @@ pub fn range_shape(strikes: &[f64], lo: f64, hi: f64) -> Option<RangeShape> {
     })
 }
 
+/// Snaps [l, h] to listed strikes that leave a strike beyond each edge, as `range_shape` needs. None with < 4 strikes.
+pub fn snap_to_strikes(strikes: &[f64], l: f64, h: f64) -> Option<(f64, f64)> {
+    let n = strikes.len();
+    if n < 4 {
+        return None;
+    }
+    let near = |v: f64, from: usize, to: usize| {
+        (from..=to).min_by(|&a, &b| (strikes[a] - v).abs().total_cmp(&(strikes[b] - v).abs())).unwrap_or(from)
+    };
+    let i = near(l, 1, n - 3);
+    let j = near(h, i + 1, n - 2);
+    Some((strikes[i], strikes[j]))
+}
+
 /// Fraction of the payout an "in" bet returns at settlement price `s`.
 pub fn in_fraction(lo: f64, hi: f64, wl: f64, wh: f64, s: f64) -> f64 {
     if s >= lo && s <= hi {

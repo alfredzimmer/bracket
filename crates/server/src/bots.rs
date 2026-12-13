@@ -182,12 +182,6 @@ impl Tally {
     }
 }
 
-fn round_px(v: f64, fwd: f64) -> f64 {
-    // About four significant figures of the forward: 47,912 → steps of 5; 1,463 → steps of 0.1.
-    let step = 10f64.powf((fwd.log10() - 4.0).floor()).max(1e-6) * if fwd >= 10_000.0 { 5.0 } else { 1.0 };
-    (v / step).round() * step
-}
-
 /// One bet in the bot's style, or None when nothing suits it right now.
 fn plan_bet(app: &App, bot: &mut Bot, series: &[LiveSeries], balance: f64, now: i64) -> Option<PlaceInput> {
     let r = &mut bot.rng;
@@ -241,12 +235,9 @@ fn plan_bet(app: &App, bot: &mut Bot, series: &[LiveSeries], balance: f64, now: 
         Style::Weekly => (bot.bias * 0.5, r.random_range(0.5..0.9), Side::In, r.random_range(0.03..0.06)),
         Style::Whale => (bot.bias * 0.4, r.random_range(0.6..1.0), Side::In, r.random_range(0.12..0.25)),
     };
-    let (min, max) = (*c.strikes.get(1)?, *c.strikes.get(c.strikes.len().checked_sub(2)?)?);
-    let lo = round_px((c.fwd + (center - half) * sd).clamp(min, max), c.fwd);
-    let hi = round_px((c.fwd + (center + half) * sd).clamp(min, max), c.fwd);
-    if !(hi > lo) {
-        return None;
-    }
+    // Edges on listed strikes, like the ticket snaps them: soft-edged ranges need them there.
+    let (lo, hi) =
+        pricing::options::snap_to_strikes(&c.strikes, c.fwd + (center - half) * sd, c.fwd + (center + half) * sd)?;
     let stake = ((balance * frac * bot.size).min(balance) * 100.0).floor() / 100.0;
     if stake < 1.0 {
         return None;
@@ -375,6 +366,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn bot_ranges_snap_to_listed_strikes() {
+        use pricing::options::{range_shape, snap_to_strikes};
+        let ks = [44_000.0, 46_000.0, 47_000.0, 47_500.0, 48_000.0, 49_000.0, 52_000.0];
+        // Nearest strikes, and always a strike beyond each edge so the range has its ramps.
+        assert_eq!(snap_to_strikes(&ks, 47_420.0, 48_300.0), Some((47_500.0, 48_000.0)));
+        assert_eq!(snap_to_strikes(&ks, 30_000.0, 90_000.0), Some((46_000.0, 49_000.0)));
+        assert_eq!(snap_to_strikes(&ks, 47_700.0, 47_710.0), Some((47_500.0, 48_000.0)));
+        for (l, h) in [(40_000.0, 41_000.0), (60_000.0, 61_000.0), (47_000.0, 47_000.0)] {
+            let (lo, hi) = snap_to_strikes(&ks, l, h).unwrap();
+            assert!(range_shape(&ks, lo, hi).is_some(), "{l}–{h} → {lo}–{hi}");
+        }
+        assert_eq!(snap_to_strikes(&ks[..3], 1.0, 2.0), None);
+    }
+
+    #[test]
     fn styles_mix_in_proportion() {
         let mut counts = std::collections::HashMap::new();
         for i in 0..100 {
@@ -386,11 +392,5 @@ mod tests {
         // Any small count still gets a spread of styles.
         let first: std::collections::HashSet<_> = (0..10).map(|i| style_for(i).name()).collect();
         assert!(first.len() >= 6, "{first:?}");
-    }
-
-    #[test]
-    fn prices_round_to_sensible_steps() {
-        assert_eq!(round_px(47_912.3, 47_900.0), 47_910.0);
-        assert!((round_px(1_463.27, 1_463.0) - 1_463.3).abs() < 1e-9);
     }
 }

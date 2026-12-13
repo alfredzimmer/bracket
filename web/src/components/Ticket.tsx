@@ -12,6 +12,8 @@ interface Props {
   price: (side: Side, lo: number, hi: number, stake: number) => TicketQuote;
   /** Set for options-backed expiries. */
   opt?: { venue: string };
+  /** Listed strikes: range edges step from one to the next (options-backed expiries). */
+  strikes?: number[];
   now: number;
   expiresAt: number;
   side: Side;
@@ -27,7 +29,11 @@ interface Props {
 }
 
 export type TicketQuote =
-  | { ok: true; prob: number; mult: number; skew?: number; hedge?: number[] | null; hedgeCost?: number | null }
+  | {
+    ok: true; prob: number; mult: number; skew?: number; hedge?: number[] | null;
+    /** Options-backed: price per $1 of payout charged (hedge cost), and the partial-payout ramps beyond each edge. */
+    price?: number; ramps?: { wl: number; wh: number };
+  }
   | { ok: false; prob: number; reason: string };
 
 /** Accept a fill if the multiplier hasn't dropped more than this since the quote on screen. */
@@ -83,6 +89,15 @@ export function Ticket(p: Props) {
   else if (stake > balance) err = `Your stake is more than your ${usd(balance)} USDC available.`;
 
   const stepBound = (which: 'lo' | 'hi', d: number) => {
+    const ks = p.strikes;
+    if (ks) {
+      // Move the edge to the next listed strike; the range is re-snapped to valid strikes upstream.
+      const i = ks.indexOf(which === 'lo' ? lo : hi);
+      const k = ks[Math.min(ks.length - 1, Math.max(0, i + d))];
+      if (i < 0 || k === undefined) return;
+      if (which === 'lo') { if (k < hi) p.onRange(k, hi); } else if (k > lo) p.onRange(lo, k);
+      return;
+    }
     const delta = (d * step) / 2;
     if (which === 'lo') p.onRange(Math.min(hi - tick, snapTo(lo + delta, tick, rdec)), hi);
     else p.onRange(lo, Math.max(lo + tick, snapTo(hi + delta, tick, rdec)));
@@ -125,6 +140,13 @@ export function Ticket(p: Props) {
           <BoundInput id="hi" label="Upper" value={hi} rdec={rdec} onCommit={v => commitBound('hi', v)} onStep={d => stepBound('hi', d)} />
         </div>
         <div className="width-note num">Width {fmtPx(width, rdec)} ({((width / asset.price) * 100).toFixed(2)}% of mark)</div>
+        {qt.ok && qt.ramps && (
+          <div className="width-note">
+            {side === 'in'
+              ? <>Pays in full from {fmtPx(lo, rdec)} to {fmtPx(hi, rdec)}, and part of it down to {fmtPx(lo - qt.ramps.wl, rdec)} and up to {fmtPx(hi + qt.ramps.wh, rdec)}.</>
+              : <>Pays in full below {fmtPx(lo - qt.ramps.wl, rdec)} and above {fmtPx(hi + qt.ramps.wh, rdec)}, and part of it between those and the range.</>}
+          </div>
+        )}
 
         <div className="field">
           <label htmlFor="stake">Stake <span>Available <span className="num">{usd(balance)}</span></span></label>
@@ -147,7 +169,7 @@ export function Ticket(p: Props) {
         </div>
 
         <div className="summary">
-          <div className="row"><span className="k" title={opt ? `Implied by ${opt.venue}'s ${asset.sym} options` : undefined}>Chance</span><span className="num">{pct(qt.prob)}</span></div>
+          <div className="row"><span className="k" title={opt ? `What the payout is worth at ${opt.venue}'s mid prices, per $1: about the chance it pays` : undefined}>Chance</span><span className="num">{pct(qt.prob)}</span></div>
           <div className="row strong"><span className="k">Multiplier</span><span className="num">{qt.ok ? `${mult.toFixed(2)}×` : '—'}</span></div>
           <div className="row"><span className="k">Profit if you win</span><span className="num up">{qt.ok ? `+${usd(stake * mult - stake)}` : '—'}</span></div>
           <div className="row"><span className="k">Max loss</span><span className="num down">−{usd(stake)}</span></div>
@@ -157,7 +179,13 @@ export function Ticket(p: Props) {
           <details className="how">
             <summary>How this is priced</summary>
             <div className="summary">
-              <div className="row"><span className="k">Fair value</span><span className="num">{pct(qt.prob)} → {(1 / qt.prob).toFixed(2)}×</span></div>
+              <div className="row"><span className="k" title={`The payout at ${opt.venue}'s mid prices`}>Fair value</span><span className="num">{pct(qt.prob)} → {(1 / qt.prob).toFixed(2)}×</span></div>
+              {qt.price !== undefined && (
+                <div className="row">
+                  <span className="k" title={`What putting the hedge on costs over mid: ${opt.venue}'s bid/ask spread plus its fee. You pay it, so hedging your bet never costs the house.`}>Hedge spread + fees</span>
+                  <span className="num">+{pct(qt.price - qt.prob)} of payout → {(1 / qt.price).toFixed(2)}×</span>
+                </div>
+              )}
               {qt.skew !== undefined && (
                 <div className="row">
                   <span className="k" title="Bets that add to the house's risk on this expiry pay a little less; bets that offset it pay a little more">Inventory skew</span>
@@ -167,10 +195,6 @@ export function Ticket(p: Props) {
               <div className="row">
                 <span className="k" title="Options the house holds against this bet when it hedges">House covers it with</span>
                 <span className="num">{qt.hedge ? `${opt.venue} ${qt.hedge.map(k => fmtPx(k, 0)).join(' / ')} condor${side === 'out' ? ' + cash' : ''}` : 'cash'}</span>
-              </div>
-              <div className="row">
-                <span className="k" title="If the house hedged this bet alone, crossing the spread and paying venue fees. It usually doesn't: bets are netted first.">Cost to hedge alone</span>
-                <span className="num">{qt.hedgeCost == null ? 'no quote' : `${pct(qt.hedgeCost)} of payout`}</span>
               </div>
             </div>
           </details>
@@ -184,7 +208,10 @@ export function Ticket(p: Props) {
           <p className="explain">
             You get stake × multiplier if {asset.sym}'s settlement price is {word} your range, and lose your stake otherwise.
             The settlement price is {opt.venue}'s average over the last 30 minutes to {fmtWhen(expiresAt)}; betting and
-            closing early stop when that window starts. No fees: you can close early at the current fair value.
+            closing early stop when that window starts. Your range's edges sit on {opt.venue}'s listed strikes and the payout
+            tapers to zero over one strike beyond each edge, so the house can cover it exactly with {opt.venue} options. The
+            multiplier is set by what that cover costs: its mid price plus the spread and {opt.venue}'s fee. Closing early
+            pays what unwinding the cover returns.
             Fills only if the multiplier stays within {SLIPPAGE * 100}% of this quote.
           </p>
         ) : (

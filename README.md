@@ -55,11 +55,12 @@ Other commands: `pnpm test` (Rust tests + typecheck), `pnpm gen:types` (TypeScri
 
 1. **Pick a market and a date.** Each market uses the expiries Derive lists, such as 08:00 UTC dailies and Friday weeklies,
    out to 30 days.
-2. **Draw a range.** Drag on the chart, click ladder rows, or type any two prices.
+2. **Draw a range.** Drag on the chart, click ladder rows, or type two prices. Edges snap to Derive's listed strikes.
 3. **Get a quote.** The ticket shows the chance of landing in the range, the multiplier, and the payout. "How this is
    priced" shows the fair value, the skew, and which options cover the bet.
-4. **Settle.** The bet pays if Derive's settlement price (a 30-minute average up to expiry) is inside the range.
-   Betting and closing early stop when that 30-minute window starts. Until then you can close early at fair value.
+4. **Settle.** The bet pays in full if Derive's settlement price (a 30-minute average up to expiry) is inside the
+   range, and part of it within one strike beyond either edge. Betting and closing early stop when that 30-minute
+   window starts. Until then you can close early for what unwinding the bet's hedge returns.
 5. **Compare.** The Leaderboard tab ranks everyone by equity (balance plus open bets at fair value). Rename yourself
    there.
 6. **Log in (optional).** Everyone starts with an anonymous paper account saved in the browser. **Log in** (an email
@@ -78,16 +79,18 @@ still open on them settle on Derive's published price as usual (`RETIRED` in `cr
 
 ### 1. Pricing a bet
 
-- **Fair value** is the chance the market gives the range. It's read from Derive's option prices for that date:
-  the price of a tight call spread tells you the chance of finishing above a strike, and a smooth curve through those
-  points gives the chance of landing between any two prices.
-- **Multiplier** = 1 ÷ fair value × inventory skew. There's no platform fee: payout is stake × multiplier.
+- **Soft edges.** A range's edges are listed strikes. It pays 100% inside, and the payout tapers to 0 over one strike
+  step beyond each edge. That payoff is exactly a call condor on Derive, so the house can cover it with no leftover risk.
+- **Fair value** is that condor at Derive's mid prices: about the chance the range pays.
+- **Hedge price** is what putting the condor on costs: bought at the ask (for an outside bet, $1 minus the condor sold
+  at the bid), plus Derive's fee. The user pays this, so hedging a bet never costs the house.
+- **Multiplier** = 1 ÷ hedge price × inventory skew. Payout is stake × multiplier.
 - **Inventory skew** leans against crowded positions. A bet that adds to the house's worst-case loss on that expiry
   pays up to 10% less, and more so the more of the risk limit is already used. A bet that offsets the book pays up to
   1.5% more.
 - The server re-prices every bet and rejects it if the multiplier fell more than 2% from what the screen showed.
 
-Code: `crates/pricing/src/options.rs` (`range_fair`, `range_quote`). The server links it and the browser runs it compiled
+Code: `crates/pricing/src/options.rs` (`range_shape`, `hedge_price`, `opt_quote`). The server links it and the browser runs it compiled
 to WebAssembly, so the screen
 and the server always agree.
 
@@ -95,10 +98,10 @@ and the server always agree.
 
 Every bet maps to a **condor**: four options on listed strikes that pay $1 across a band of prices.
 
-- **Inside** bets are covered by the condor on the strikes just *outside* the range. It pays at least as much as the bet
-  at every price.
-- **Outside** bets are covered by $1 cash minus the condor on the strikes just *inside* the range, or by cash alone
-  if the range is too narrow for one.
+- **Inside** bets are covered by their own condor: it pays exactly what the bet pays at every price.
+- **Outside** bets are covered by $1 cash minus that condor.
+- Bets placed before soft edges (hard-edged, `wl = wh = 0`) are covered by the condor on the strikes just outside the
+  range (inside, for outside bets), which pays at least as much as the bet everywhere.
 
 So the whole book for an expiry is just "net options held per strike". Bets on opposite sides cancel out.
 
